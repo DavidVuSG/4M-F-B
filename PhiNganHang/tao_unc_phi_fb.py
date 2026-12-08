@@ -13,9 +13,11 @@ Tai khoan:
 Cach dung: bo vao cung thu muc voi script (hoac chi thu muc qua tham so):
     - ACB*.xlsx (file gop sao ke, co cot STK) va/hoac *SAOKE*.xlsx (sao ke goc tai tu ACB)
     - BangKeHoaDon*.xlsx (moi sheet 1 thang)
-    - UNC_PHINGANHANG*.xlsx (tuy chon): file UNC dang lam do -> hoa don nao da co thi GIU SO cu
-      (van dua vao file import), so moi noi tiep
+    - UNC_PHINGANHANG*.xlsx / IMPORT_UNC_PHI_FB*.xlsx cu (tuy chon): hoa don nao da co thi GIU SO cu
+      (van dua vao file import), so moi noi tiep -> chay lai nhieu lan so khong doi
     - So_tien_gui_ngan_hang*.xlsx (tuy chon): so MISA -> lay so UNC lon nhat de goi y so tiep theo
+    - MaThongKe.xlsx (tuy chon): sheet TaiKhoanNH, cot STK ACB / TK MISA / Ma don vi / Ma thong ke
+      -> ghi de tk_co / don_vi / ma_thong_ke trong TAI_KHOAN ben duoi
 Chay: python tao_unc_phi_fb.py [THU_MUC] [--so 40] [--tu dd/mm/yyyy] [--den dd/mm/yyyy]
 Ra:   IMPORT_UNC_PHI_FB_<tu>-<den>.xlsx (sheet UNC = import MISA, sheet KiemTra = tung dong FACEBK)
 """
@@ -33,10 +35,10 @@ from openpyxl.styles import Font, PatternFill, Alignment
 TAI_KHOAN = {
     "317806688": dict(tk_co="11212.P1",
                       noi_dung="Thanh toán tiền phí ngân hàng cho quảng cáo Facebook - HR tuyển dụng",
-                      khoan_muc="HOS_03.6", don_vi="HOS_NS"),
+                      khoan_muc="HOS_03.6", don_vi="HOS_NS", ma_thong_ke="HOS_NS"),
     "42152157": dict(tk_co="11212.MA",
                      noi_dung="Thanh toán tiền phí ngân hàng cho Marketing quảng cáo Facebook",
-                     khoan_muc="HOS_03.6", don_vi="HOS_NS"),
+                     khoan_muc="HOS_03.6", don_vi="HOS_MA", ma_thong_ke="HOS_MA"),
 }
 TK_NO = 64236
 MA_NCC = "NH_ACB"
@@ -203,7 +205,8 @@ def doc_hoa_don(thu_muc):
 def doc_unc_cu(thu_muc):
     """Hoa don da co (-> so UNC cu) + so UNC lon nhat trong file UNC_PHINGANHANG dang lam."""
     da_hd, so_max = {}, {}
-    for f in tim(thu_muc, r"^UNC_PHINGANHANG"):
+    cu = tim(thu_muc, r"^UNC_PHINGANHANG") + sorted(glob.glob(os.path.join(thu_muc, "IMPORT_UNC_PHI_FB*.xlsx")))
+    for f in [x for x in cu if not os.path.basename(x).startswith("~$")]:
         ws = openpyxl.load_workbook(f, read_only=True, data_only=False).worksheets[0]
         for r in ws.iter_rows(min_row=3, values_only=True):
             if not r or not r[3]:
@@ -225,6 +228,26 @@ def doc_so_misa(thu_muc, so_max):
                 if m:
                     so_max[m.group(1)] = max(so_max.get(m.group(1), 0), int(m.group(2)))
     return so_max
+
+
+def doc_ma_thong_ke(thu_muc):
+    """MaThongKe.xlsx sheet TaiKhoanNH: cap nhat TK Co / Ma don vi / Ma thong ke cho cac TK trong TAI_KHOAN."""
+    for f in tim(thu_muc, r"^MaThongKe"):
+        wb = openpyxl.load_workbook(f, read_only=True, data_only=True)
+        ws = next((w for w in wb.worksheets if chuan(w.title).replace(" ", "") == "taikhoannh"), None)
+        if ws is None:
+            continue
+        rows = list(ws.iter_rows(values_only=True))
+        cot = {chuan(x).replace(" ", ""): j for j, x in enumerate(rows[0]) if x}
+        for r in rows[1:]:
+            stk = str(r[cot["stkacb"]] or "").strip() if "stkacb" in cot else ""
+            if stk not in TAI_KHOAN:
+                continue
+            for khoa, ten in (("tk_co", "tkmisa"), ("don_vi", "mãđơnvị"), ("ma_thong_ke", "mãthốngkê")):
+                if ten in cot and r[cot[ten]] not in (None, ""):
+                    TAI_KHOAN[stk][khoa] = str(r[cot[ten]]).strip()
+        return os.path.basename(f)
+    return None
 
 
 # ------------------------------------------------------------------ ghep phi <-> hoa don
@@ -284,7 +307,7 @@ def ghi(path, moi, gd_fb, so_bd):
         ngay_hd = dt.datetime.combine(h["Ngay"], dt.time())
         v = ["Ủy nhiệm chi", ngay_hd, ngay_hd, g["SoCT"], TK_NO, cfg["tk_co"], truoc, cfg["noi_dung"],
              cfg["noi_dung"], g["STK"], cfg["khoan_muc"], MA_NCC, cfg["don_vi"], LY_DO_CHI, MA_NCC,
-             cfg["don_vi"], None, "Thuế GTGT -" + cfg["noi_dung"], "Có", THUE_SUAT, thue, TK_THUE,
+             cfg["ma_thong_ke"], None, "Thuế GTGT -" + cfg["noi_dung"], "Có", THUE_SUAT, thue, TK_THUE,
              dmy(h["Ngay"]), int(h["So"]) if h["So"].isdigit() else h["So"], int(mau), ky, NHOM_HHDV, MA_NCC]
         for j, x in enumerate(v, 1):
             c = ws.cell(i, j, x)
@@ -349,7 +372,11 @@ def main(argv):
         sys.exit("Không thấy bảng kê hóa đơn (BangKeHoaDon*.xlsx) trong " + thu_muc)
     da_hd, so_max = doc_unc_cu(thu_muc)
     so_max = doc_so_misa(thu_muc, so_max)
+    mtk = doc_ma_thong_ke(thu_muc)
     print("Sao kê:", ", ".join(nguon))
+    for stk, cfg in TAI_KHOAN.items():
+        print(f"  {stk}: TK Có {cfg['tk_co']} | Mã đơn vị {cfg['don_vi']} | Mã thống kê {cfg['ma_thong_ke']}"
+              + (f" (theo {mtk})" if mtk else ""))
     print(f"Dòng FACEBK: {len(gd_fb)} | Hóa đơn phí: {len(hoa_don)} | HĐ đã có trong UNC cũ: {len(da_hd)}")
 
     tu = ngay(hoi("Từ ngày hiệu lực (dd/mm/yyyy)", opt.get("tu", dmy(gd_fb[0]["HL"]))))
