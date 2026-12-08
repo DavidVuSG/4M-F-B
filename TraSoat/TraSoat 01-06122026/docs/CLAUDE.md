@@ -89,6 +89,14 @@ py tao_import_doanh_thu.py "data\T12.2026\01-06" --tu 01/12/2026 --den 06/12/202
 
 Hằng số: HOS_15, DM0011 (NVK voucher, làm riêng), SmartPay_00000231 / 9800000231, 131.
 
+## Kiểm không sót bill (08/12/2026)
+
+- Hình thức trên KAS **chỉ tham khảo**, hình thức thật theo sao kê (CK = ACB, SMP = SMP.xlsx, DTTM = tiền mặt POS nộp).
+- Mỗi bill KAS phải nằm đúng 1 chỗ: CK / SMP / TM / **Không thu** (Marketing, KOC, R&D, khách nợ). Xem sheet **Doi chieu bill** trong KiemTra_Import: dòng "Chênh lệch" phải ≈ 0, "Bill SÓT" phải = 0.
+- Bill marketing lấy từ ghi chú KAS **và** sheet Note (Type MARKETING) của báo cáo làm tay `*BAO CAO DOANH THU*.xlsx` đặt trong thư mục kỳ.
+- Ngày đã nhập MISA mà thiếu (bill đổi hình thức sang tiền mặt, bill qua đêm) → script tạo **phiếu bổ sung** PT, không sửa phiếu cũ.
+- Sheet **Bill ngoai KAS**: dòng "KAS XUẤT THIẾU" → xuất lại KAS rồi chạy lại.
+
 ## Đọc file KetQua_DoiSoat.xlsx
 
 Thứ tự sheet: Tong quan → **Can xu ly** (lọc theo Nhóm) → Chi tiet bill → Bill dac biet → DoiTru CK / DoiTru TM / DoiTru SMP (để đối trừ trên MISA) → Tien mat (POS × ngày bán) → ACB khac (CTNB, phí, quảng cáo).

@@ -4,6 +4,8 @@
 |---|---|---|---|
 | 02/12/2026 | tao_import_doanh_thu.py | NTTK SMP theo ngày bán (SMP.xlsx); CTNB SMP theo Ngày CK (SMP_CK.xlsx); thêm dòng "11213 cuối kỳ" | Chốt quy tắc SMP giống DTTM |
 | 07/12/2026 | doi_soat_doanh_thu.py | `goi_y_smp`: thêm `.astype(bool)` và `if c.empty: return ""` (2 dòng) | `KeyError: 'Close'` khi GD SMP không có bill KAS nào để gợi ý (SMP.xlsx có GD 07/12, KAS tới 06/12) |
+| 08/12/2026 | doi_soat_doanh_thu.py | Trạng thái mới "Không thu (Marketing/KOC)": bill không có tiền về + ghi chú KAS khớp KOC/MKT/R&D **hoặc** nằm trong sheet Note (Type MARKETING) của `*BAO CAO DOANH THU*.xlsx` (`bill_marketing`). CK 2 dòng cùng mã bill làm bill thu dư → tự chuyển dòng sau sang bill cùng POS, cùng tiền, mã lệch ≤ 2 (P3052322 ×2 → P3052340) | KAS chỉ tham khảo, hình thức theo sao kê; bill marketing không phải lỗi |
+| 08/12/2026 | tao_import_doanh_thu.py | Ngày đã có trên MISA: không bỏ cả ngày mà so từng POS → thiếu > 1.000đ tạo **phiếu bổ sung** PT (và NTTK SMP nếu sổ có TK 11213). Thêm sheet **Doi chieu bill** (1 bill = 1 dòng: CK / SMP / TM / Không thu + số phiếu; kiểm phải thu = tổng) và **Bill ngoai KAS** (tiền về có mã bill nhưng KAS không có → KAS xuất thiếu) vào KiemTra_Import | Import thiếu bill: P3052200, P2029536, P2029538 (KAS ghi CK, thực tế tiền mặt), P5030336 (bill qua đêm) rơi vì ngày đã nhập |
 
 ## Việc treo / đã thống nhất
 

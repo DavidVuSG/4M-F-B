@@ -37,6 +37,7 @@ GIO_CHOT = 5             # bill dong truoc 5h sang -> tinh doanh thu ngay hom tr
 
 OK, NHO, THIEU, CHUA, DU, TRUNG = "Đã thu đủ", "Đủ – lệch nhỏ", "Thu thiếu", "Chưa thu", "Thu dư", "Thu trùng (CK + SMP)"
 CHO, FREE, VIP = "Chờ sao kê", "Free / 0đ", "Thẻ VIP"
+KHONG_THU = "Không thu (Marketing/KOC)"   # bill marketing / KOC / R&D: khong co tien ve, khong phai loi
 TT_LOI = {THIEU, CHUA, DU, TRUNG}
 FREE_RE = r"\bKOC\b|TEST|R\s*&\s*D|\bRND\b|\bFREE\b|MI[EỄ]N PH[IÍ]|MARKETING|\bMKT\b"
 
@@ -108,6 +109,25 @@ def tim_file(thu_muc, ten):
     return None
 
 
+def bill_marketing(thu_muc):
+    """Bill khong thu tien tu bao cao doanh thu lam tay (*BAO CAO DOANH THU*.xlsx, sheet Note, Type = MARKETING/KOC/R&D).
+    KAS hay thieu ghi chu nen lay them tu bao cao. Khong co file -> rong."""
+    out = {}
+    for f in sorted(os.listdir(thu_muc)):
+        if "BAO CAO DOANH THU" in f.upper() and f.lower().endswith((".xlsx", ".xlsm")) and not f.startswith("~$"):
+            try:
+                n = pd.read_excel(os.path.join(thu_muc, f), sheet_name="Note", dtype=str)
+            except Exception:
+                continue
+            if not {"Type", "Mã bill"} <= set(n.columns):
+                continue
+            n = n[n["Type"].fillna("").str.upper().str.contains(FREE_RE)]
+            for x, g in zip(n["Mã bill"], n.get("Ghi chú (dòng gốc)", n["Type"])):
+                if isinstance(x, str) and re.fullmatch(r"P\d{7}", x.strip().upper()):
+                    out[x.strip().upper()] = f"{f}: {g}"
+    return out
+
+
 # ------------------------------------------------------------------ doc file
 def load_kas(path):
     k = pd.read_excel(path, header=3)
@@ -173,7 +193,9 @@ def load_smp(path):
 
 
 # ------------------------------------------------------------------ doi soat
-def doi_soat(b, a, s):
+def doi_soat(b, a, s, mkt=None):
+    """mkt: {bill: ly do} bill khong thu tien (bao cao lam tay); them bill co ghi chu KAS khop FREE_RE."""
+    mkt = dict(mkt or {})
     viec = []          # (muc do, loai, POS, ngay, bill, so tien, chi tiet, goi y)
     bills = b.set_index("Bill")
     min_bill = b.groupby("POS")["Bill"].min().to_dict()
@@ -240,6 +262,19 @@ def doi_soat(b, a, s):
         c = [x for x in c["Bill"] if con_thieu(x) > LAM_TRON]
         return c[0] if len(c) == 1 else None
 
+    # CK 2 dong cung 1 ma bill (khach go/ke toan dien nham ma bill ke ben): dong sau lam bill thu du -> chuyen sang
+    # dung 1 bill cung POS, cung tien, ma lech <= 2 ky tu, chua co tien (vd P3052322 x2 -> P3052340)
+    for e in dt_ck:
+        r, c, x, note = e
+        if note == "" and c in bills.index and da_ck.get(c, 0) > bills.at[c, "CKSMP"] + LAM_TRON:
+            da_ck[c] -= x
+            m = tim_bill(c, r["POS"], r["GD"], x)
+            if m and m != c:
+                e[1], e[3] = m, f"Sửa mã {c} → {m} (mã {c} đã nhận đủ)"
+                da_ck[m] = da_ck.get(m, 0) + x
+                sua[m] = f"ACB ghi trùng mã {c}"
+            else:
+                da_ck[c] += x
     for e in dt_ck:
         r, c, x, note = e
         if note == "Bill không có trong KAS":
@@ -352,6 +387,9 @@ def doi_soat(b, a, s):
             t = OK
         elif abs(ve - can) <= LAM_TRON:
             t = NHO
+        elif ve <= 0 and (r["Bill"] in mkt or re.search(FREE_RE, r["Ghi chú"].upper())):
+            t = KHONG_THU
+            g = mkt.get(r["Bill"]) or f"Ghi chú KAS: {r['Ghi chú']}"
         elif ve <= 0:
             if pd.notna(last_gd) and r["Close"] >= last_gd - timedelta(hours=2):
                 t = CHO
@@ -501,7 +539,7 @@ F = "Arial"
 HDR_FILL = PatternFill("solid", fgColor="1F4E78")
 FILL = {"ok": PatternFill("solid", fgColor="E2EFDA"), "warn": PatternFill("solid", fgColor="FFF2CC"),
         "bad": PatternFill("solid", fgColor="F8CBAD"), "info": PatternFill("solid", fgColor="DDEBF7")}
-MAU_TT = {OK: "ok", NHO: "ok", "Tiền mặt": None, FREE: "info", VIP: "info", CHO: "info", "Bill kỳ trước": "info",
+MAU_TT = {OK: "ok", NHO: "ok", "Tiền mặt": None, FREE: "info", KHONG_THU: "info", VIP: "info", CHO: "info", "Bill kỳ trước": "info",
           THIEU: "warn", DU: "warn", "Nộp thiếu": "warn", "Nộp dư": "warn", "Gộp nhiều bill": "info",
           CHUA: "bad", TRUNG: "bad", "Chưa nộp": "bad", "Chưa có mã bill": "bad", "Bill không có trong KAS": "bad",
           "Chưa đối trừ": "bad", "Kỳ trước": "info", "Nộp dư – chưa có bill": "warn", "Đối trừ đủ": "ok", "Đối trừ một phần": "warn"}
@@ -749,7 +787,7 @@ def main():
     a = load_acb(f["ACB"])
     s = load_smp(f["SMP"])
     print(f"  KAS {len(b)} bill · ACB {len(a)} dòng · SMP {len(s)} giao dịch")
-    kq = doi_soat(b, a, s)
+    kq = doi_soat(b, a, s, bill_marketing(thu_muc))
     ten_pos = b.drop_duplicates("POS").set_index("POS")["Tên chi nhánh"].to_dict()
     xuat(kq, out, ten_pos)
 
