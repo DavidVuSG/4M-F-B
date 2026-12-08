@@ -17,7 +17,7 @@ Sửa nội dung / khoản mục / đơn vị ở khối `TAI_KHOAN` đầu file
 Bỏ vào cùng thư mục với script rồi bấm đúp `Tao_UNC_PhiFB.bat`:
 - `ACB.xlsx` (file gộp sao kê, có cột STK) và/hoặc sao kê gốc `*SAOKE*.xlsx`
 - `BangKeHoaDon*.xlsx` (mỗi sheet 1 tháng – nên có cả tháng sau để ghép phí cuối tháng)
-- *(tuỳ chọn)* `UNC_PHINGANHANG*.xlsx` – UNC đã làm: HĐ nào đã có thì bỏ qua, số chứng từ nối tiếp
+- *(tuỳ chọn)* `UNC_PHINGANHANG*.xlsx` – UNC đã làm: HĐ nào đã có thì giữ số cũ (vẫn ra trong file import), số mới nối tiếp
 - *(tuỳ chọn)* `So_tien_gui_ngan_hang*.xlsx` – sổ MISA, lấy số UNC lớn nhất để gợi ý số tiếp theo
 
 Script hỏi Từ ngày / Đến ngày (ngày hiệu lực) và số UNC bắt đầu (Enter = gợi ý).

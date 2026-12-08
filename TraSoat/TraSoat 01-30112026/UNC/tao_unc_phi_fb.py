@@ -13,8 +13,8 @@ Tai khoan:
 Cach dung: bo vao cung thu muc voi script (hoac chi thu muc qua tham so):
     - ACB*.xlsx (file gop sao ke, co cot STK) va/hoac *SAOKE*.xlsx (sao ke goc tai tu ACB)
     - BangKeHoaDon*.xlsx (moi sheet 1 thang)
-    - UNC_PHINGANHANG*.xlsx (tuy chon): file UNC dang lam do -> hoa don nao da co thi bo qua,
-      so chung tu noi tiep
+    - UNC_PHINGANHANG*.xlsx (tuy chon): file UNC dang lam do -> hoa don nao da co thi GIU SO cu
+      (van dua vao file import), so moi noi tiep
     - So_tien_gui_ngan_hang*.xlsx (tuy chon): so MISA -> lay so UNC lon nhat de goi y so tiep theo
 Chay: python tao_unc_phi_fb.py [THU_MUC] [--so 40] [--tu dd/mm/yyyy] [--den dd/mm/yyyy]
 Ra:   IMPORT_UNC_PHI_FB_<tu>-<den>.xlsx (sheet UNC = import MISA, sheet KiemTra = tung dong FACEBK)
@@ -201,8 +201,8 @@ def doc_hoa_don(thu_muc):
 
 
 def doc_unc_cu(thu_muc):
-    """Hoa don da nhap + so UNC da dung trong file UNC_PHINGANHANG dang lam."""
-    da_hd, so_max = set(), {}
+    """Hoa don da co (-> so UNC cu) + so UNC lon nhat trong file UNC_PHINGANHANG dang lam."""
+    da_hd, so_max = {}, {}
     for f in tim(thu_muc, r"^UNC_PHINGANHANG"):
         ws = openpyxl.load_workbook(f, read_only=True, data_only=False).worksheets[0]
         for r in ws.iter_rows(min_row=3, values_only=True):
@@ -212,7 +212,7 @@ def doc_unc_cu(thu_muc):
             if m:
                 so_max[m.group(1)] = max(so_max.get(m.group(1), 0), int(m.group(2)))
             if len(r) > 23 and r[23]:
-                da_hd.add(str(r[23]).strip())
+                da_hd[str(r[23]).strip()] = str(r[3]).strip()
     return da_hd, so_max
 
 
@@ -246,7 +246,10 @@ def ghep(gd_fb, hoa_don, da_hd):
         h = ung_vien[0]                            # hoa don som nhat
         dung.add(h["So"])
         g["HD"] = h
-        g["TrangThai"] = "Đã nhập (UNC cũ)" if h["So"] in da_hd else "Mới"
+        if h["So"] in da_hd:
+            g["SoCT"], g["TrangThai"] = da_hd[h["So"]], "Có trong UNC cũ (giữ số)"
+        else:
+            g["TrangThai"] = "Mới"
 
 
 def tach_thue(tong):
@@ -271,10 +274,11 @@ def ghi(path, moi, gd_fb, so_bd):
     so_ct = dict(so_bd)
     for i, g in enumerate(moi, 3):
         h, cfg = g["HD"], TAI_KHOAN[g["STK"]]
-        yymm = h["Ngay"].strftime("%y%m")
-        so_ct[yymm] = so_ct.get(yymm, 1)
-        g["SoCT"] = f"UNC/ACB/{yymm}/{so_ct[yymm]}"
-        so_ct[yymm] += 1
+        if not g.get("SoCT"):
+            yymm = h["Ngay"].strftime("%y%m")
+            so_ct[yymm] = so_ct.get(yymm, 1)
+            g["SoCT"] = f"UNC/ACB/{yymm}/{so_ct[yymm]}"
+            so_ct[yymm] += 1
         truoc, thue = tach_thue(h["Tien"])
         mau, ky = (h["KyHieu"][:1], h["KyHieu"][1:]) if h["KyHieu"][:1].isdigit() else ("1", h["KyHieu"])
         ngay_hd = dt.datetime.combine(h["Ngay"], dt.time())
@@ -352,11 +356,11 @@ def main(argv):
     den = ngay(hoi("Đến ngày hiệu lực (dd/mm/yyyy)", opt.get("den", dmy(gd_fb[-1]["HL"]))))
     gd_fb = [g for g in gd_fb if tu <= g["HL"] <= den]
     ghep(gd_fb, hoa_don, da_hd)
-    moi = sorted([g for g in gd_fb if g["TrangThai"] == "Mới"],
+    moi = sorted([g for g in gd_fb if g["HD"]],
                  key=lambda g: (g["HD"]["Ngay"], g["STK"] != "317806688", g["HL"], g["SoGD"]))
 
     so_bd = {}
-    for yymm in sorted({g["HD"]["Ngay"].strftime("%y%m") for g in moi}):
+    for yymm in sorted({g["HD"]["Ngay"].strftime("%y%m") for g in moi if not g.get("SoCT")}):
         goi_y = so_max.get(yymm, 0) + 1
         so_bd[yymm] = int(opt["so"]) if "so" in opt and len(so_bd) == 0 else \
             int(hoi(f"Số UNC bắt đầu tháng {yymm[2:]}/20{yymm[:2]} (UNC/ACB/{yymm}/...)", str(goi_y)))
@@ -373,7 +377,7 @@ def main(argv):
     for stk in TAI_KHOAN:
         n = [g for g in moi if g["STK"] == stk]
         if n:
-            print(f"  {stk}: {len(n)} UNC mới, tổng phí {sum(g['Phi'] for g in n):,.0f}đ")
+            print(f"  {stk}: {len(n)} UNC, tổng phí {sum(g['Phi'] for g in n):,.0f}đ")
     for g in gd_fb:
         if g["TrangThai"] in ("Chưa có hóa đơn", "TK chưa cấu hình"):
             print(f"  ! {g['STK']} {dmy(g['HL'])} GD {g['SoGD']}: phí {g['Phi']:,}đ - {g['TrangThai']}")
