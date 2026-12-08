@@ -1,0 +1,378 @@
+"""Tao file import MISA (sao ke thu CK / SMP / DTTM) tu ket qua doi_soat_doanh_thu.py.
+
+    python tao_import_doanh_thu.py [THU_MUC] [--tu dd/mm/yyyy] [--den dd/mm/yyyy] [--so ACB=9,PC=9,PT=11,SMP=10,CTNB=8]
+    Can: KAS, ACB, SMP, SMP_CK, MaThongKe (+ So_tien_gui_ngan_hang*, So_nhat_ky_thu_tien* xuat tu MISA de goi y so /
+    chan nhap trung).
+
+NGUYEN TAC (chot 02/12/2026): tien di qua TK trung gian -> 2 phieu.
+  Phieu THU KHACH (Co 131) theo NGAY BAN; phieu CHUYEN VE ACB theo ngay tien vao ACB. SMP va DTTM y chang nhau:
+                 thu khach (ngay ban)          TK trung gian      chuyen ve ACB
+    DTTM         PTTM  (KAS tien mat)          11112.Px           PCTM     (ACB, Hinh thuc DTTM, ngay hieu luc)
+    SMP          NTTK SMP (SMP.xlsx)           11213.Px           CTNB SMP (SMP_CK.xlsx, Ngay CK)
+    CK           NTTK ACB: tien vao thang ACB -> 1 phieu theo ngay hieu luc.
+
+Phieu (1 dong / phieu, POS x ngay):
+  NTTK ACB : ACB Hinh thuc CK, tru dong lai (LAI NHAP VON)       ngay hieu luc   No 11212.Px / Co 131
+  Lai ACB  : dong LAI NHAP VON -> NTTK/ACB/yymm/00N              ngay hieu luc   No 11212.Px / Co 515
+  PCTM     : ACB Hinh thuc DTTM (POS nop tien mat)               ngay hieu luc   No 11212.Px / Co 11112.Px
+  PTTM     : tien mat KAS (sheet Tien mat cua doi soat)          ngay ban        No 11112.Px / Co 131
+  NTTK SMP : GD Thanh cong tren SMP.xlsx, So tien thuc tra       ngay ban        No 11213.Px / Co 131
+             (ngay ban = ngay ca the; ca the truoc 6h sang -> hom truoc; khop ngay ban KAS 1.592/1.592 GD T11)
+  CTNB SMP : dot chuyen tien trong SMP_CK.xlsx                   Ngay CK         No 11212.P1 / Co 11213.Px
+"""
+import os
+import re
+import sys
+from datetime import datetime, timedelta
+
+import pandas as pd
+from openpyxl import Workbook
+
+import doi_soat_doanh_thu as ds
+from tao_import import (ACC, DMY, H_CTNB, H_PC, H_PT, H_SMP, H_TK, LY_DO_THU, W_CTNB, W_PC, W_PT, W_SMP, W_TK,
+                        bang_kiem_tra, chon_so, doc_ngay, load_master, load_smp_ck, load_so_misa, luu, ma_pos,
+                        misa_vs_acb, sheet_import, tim, vn)
+
+GIO_CHOT = 6   # ca the truoc 6h sang -> doanh thu hom truoc (giong bill qua dem / PTTM theo ngay mo bill)
+
+LAI = "LAI NHAP VON"
+
+
+def so_quy_tm(thu_muc):
+    """Phieu thu PT/... da co tren MISA tu So_ke_toan_chi_tiet_quy_tien_mat*.xlsx (cung cot voi load_so_misa)."""
+    import glob
+    from openpyxl import load_workbook
+    fs = sorted((f for f in glob.glob(os.path.join(thu_muc, "So_ke_toan_chi_tiet_quy_tien_mat*.xlsx"))
+                 if not os.path.basename(f).startswith("~$")), key=os.path.getmtime)
+    out = []
+    if fs:
+        for r in load_workbook(fs[-1], read_only=True, data_only=True).worksheets[0].iter_rows(min_row=7, values_only=True):
+            m = re.search(r"/(\d{4})/(\d+)$", r[2]) if isinstance(r[2], str) and r[2].startswith("PT/") else None
+            if m and isinstance(r[0], datetime):
+                out.append(dict(Loai="PT", SoCT=r[2], Ngay=pd.Timestamp(r[0]).normalize(), YYMM=m.group(1),
+                                So=int(m.group(2)), Tien=r[7] or 0, File=os.path.basename(fs[-1])))
+    return pd.DataFrame(out, columns=["Loai", "SoCT", "Ngay", "YYMM", "So", "Tien", "File"])
+
+
+def ngay_smp_misa(thu_muc):
+    """Ngay da co NTTK SMP (TK doi ung 131) / CTNB SMP (doi ung 11213.*) that tren So tien gui NH.
+    Can vi so CTNB/SMP/... va NTTK/SMP/... con dung cho chuyen ACB -> MBBank, chiet khau, lai MB."""
+    import glob
+    from openpyxl import load_workbook
+    fs = sorted(glob.glob(os.path.join(thu_muc, "So_tien_gui_ngan_hang*.xlsx")), key=os.path.getmtime)
+    kq = {"NTTK_SMP": set(), "CTNB_SMP": set()}
+    if fs:
+        for r in load_workbook(fs[-1], read_only=True, data_only=True).worksheets[0].iter_rows(min_row=5, values_only=True):
+            if isinstance(r[2], str) and isinstance(r[0], datetime):
+                du = str(r[4] or "")
+                if r[2].startswith("NTTK/SMP") and du == "131":
+                    kq["NTTK_SMP"].add(pd.Timestamp(r[0]).normalize())
+                elif r[2].startswith("CTNB/SMP") and du.startswith("11213"):
+                    kq["CTNB_SMP"].add(pd.Timestamp(r[0]).normalize())
+    return kq
+
+
+def smp_theo_ngay_ban(s, M):
+    """NTTK SMP: GD Thanh cong tren SMP.xlsx, cong So tien thuc tra theo POS x ngay ban.
+    Tra ve (DataFrame GD da them NgayBan, ngay ca the cuoi cung)."""
+    ok = s[s["OK"]].copy() if "OK" in s.columns else s[s["Trạng thái"] == "Thành công"].copy()
+    gd = ok["GD"] if "GD" in ok.columns else pd.Series(pd.NaT, index=ok.index)
+    gd = gd.fillna(pd.to_datetime(ok["Ngày phát sinh giao dịch"].astype(str).str.strip(),
+                                  format="%d/%m/%Y %H:%M:%S", errors="coerce"))
+    ok["GD"] = gd
+    ok["NgayBan"] = (gd - timedelta(hours=GIO_CHOT)).dt.normalize()
+    if "Tien" not in ok.columns:
+        ok["Tien"] = pd.to_numeric(ok["Số tiền thực trả"], errors="coerce").fillna(0)
+    if "POS" not in ok.columns or ok["POS"].isna().any():
+        alias = {str(v).strip(): p for p, v in M["Mã SmartPay"].items() if pd.notna(v)} if "Mã SmartPay" in M else {}
+        pos = ok["Mã chi nhánh"].astype(str).str.strip().map(alias)
+        ok["POS"] = ok["POS"].fillna(pos) if "POS" in ok.columns else pos
+    return ok, gd.max()
+
+
+def main():
+    import warnings
+    warnings.filterwarnings("ignore")
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    args = sys.argv[1:]
+
+    def opt(k):
+        return args[args.index(k) + 1] if k in args and args.index(k) + 1 < len(args) else None
+
+    so_cli = {}
+    if opt("--so"):
+        ten = {"ACB": "NTTK_ACB", "PC": "PC", "PT": "PT", "SMP": "NTTK_SMP", "CTNB": "CTNB_SMP"}
+        try:
+            for cap in opt("--so").split(","):
+                k, v = cap.split("=")
+                so_cli[ten[k.strip().upper()]] = int(v)
+        except (ValueError, KeyError):
+            sys.exit("--so phải có dạng ACB=9,PC=9,PT=11,SMP=10,CTNB=8")
+    vi_tri = [x for i, x in enumerate(args) if not x.startswith("--") and (i == 0 or not args[i - 1].startswith("--"))]
+    thu_muc = os.path.abspath(vi_tri[0] if vi_tri else os.path.dirname(os.path.abspath(__file__)))
+
+    f = {t: ds.tim_file(thu_muc, t) for t in ["KAS", "ACB", "SMP"]}
+    f["SMP_CK"] = tim(thu_muc, "SMP_CK")
+    f["MaThongKe"] = tim(thu_muc, "MaThongKe")
+    thieu = [t for t, p in f.items() if p is None]
+    if thieu:
+        sys.exit(f"THIẾU FILE trong {thu_muc}: " + ", ".join(t + ".xlsx" for t in thieu))
+    print("Đang đối soát KAS, ACB, SMP trong:", thu_muc)
+    M = load_master(f["MaThongKe"])
+    a = ds.load_acb(f["ACB"])
+    kq = ds.doi_soat(ds.load_kas(f["KAS"]), a, ds.load_smp(f["SMP"]))
+    a = kq["a"]
+    misa = pd.concat([x for x in (load_so_misa(thu_muc), so_quy_tm(thu_muc)) if len(x)] or [load_so_misa(thu_muc)],
+                     ignore_index=True).drop_duplicates(["SoCT", "Ngay", "Tien"])
+    if len(misa):
+        print("  Sổ MISA:", ", ".join(sorted(set(misa["File"]))))
+    if not (misa["Loai"] == "PT").any():
+        print("  (không có sổ quỹ tiền mặt / nhật ký thu tiền → số PTTM gợi ý từ 1 và không chặn ngày PTTM đã nhập)")
+
+    # ---- ky
+    gd_max, hl_max = a["GD"].max(), a["HL"].max()
+    # ngay hieu luc cuoi da du: ACB chot hieu luc ~17h30-18h; file loc theo ngay hieu luc nen GD sau chot (ngay sau)
+    # khong co trong file -> GD cuoi tu 17h tro di (hoac sang ngay sau) la du
+    # shortcut: chieu thu 7 ACB chot ~10h, sao ke xuat thu 7 truoc 17h se bi coi la chua du -> nhap --den neu can
+    hl_du = hl_max if gd_max.normalize() > hl_max or gd_max.hour >= 17 else hl_max - timedelta(days=1)
+    da_nhap = misa[misa["Loai"] == "NTTK_ACB"]["Ngay"].max() if len(misa) else None
+    goi_tu = da_nhap + timedelta(days=1) if da_nhap is not None and pd.notna(da_nhap) else a["HL"].min()
+    hoi = sys.stdin is not None and sys.stdin.isatty()
+    x = "" if opt("--tu") or not hoi else input(f"Từ ngày (Enter = {goi_tu:%d/%m/%Y}): ").strip()
+    tu = doc_ngay(opt("--tu") or x) if (opt("--tu") or x) else goi_tu
+    # mac dinh den ngay cuoi sao ke: CK/PC ngay chua du tu hoan (loc), dot SMP da ve thi tao luon
+    x = "" if opt("--den") or not hoi else input(f"Đến ngày (Enter = {hl_max:%d/%m/%Y}): ").strip()
+    den = doc_ngay(opt("--den") or x) if (opt("--den") or x) else hl_max
+    tu, den = min(tu, den), max(tu, den)
+    print(f"\nTẠO FILE IMPORT {tu:%d/%m/%Y} – {den:%d/%m/%Y}")
+
+    bo_qua, kt = [], []
+    da_co = {l: set(misa.loc[misa["Loai"] == l, "Ngay"]) for l in ["NTTK_ACB", "PC", "PT"]}
+    da_co.update(ngay_smp_misa(thu_muc))
+
+    def loc(loai, ten, s_):
+        """s_: Series tien theo ngay -> tap ngay duoc tao (bo ngay da co tren MISA, ngay hieu luc chua du)."""
+        giu = set()
+        for d, v in s_.items():
+            if d in da_co[loai]:
+                bo_qua.append((ten, d, v, "Ngày này đã có phiếu trên MISA (theo file sổ) → không tạo lại"))
+            elif loai in ("NTTK_ACB", "PC") and d > hl_du:
+                bo_qua.append((ten, d, v, f"Sao kê mới đến {gd_max:%d/%m %H:%M} → ngày {d:%d/%m} chưa đủ, để lần sau"))
+            elif loai == "NTTK_SMP" and d > smp_ngay_du:
+                bo_qua.append((ten, d, v, f"File SMP.xlsx mới đến {smp_gd_max:%d/%m %H:%M} → ngày bán {d:%d/%m} chưa đủ, "
+                                          "để lần sau"))
+            else:
+                giu.add(d)
+        return giu
+
+    ky = a[(a["In"] > 0) & a["HL"].between(tu, den)]
+    lai = ky[ky["ND"].str.upper().str.contains(LAI)]
+    ky = ky.drop(lai.index)
+    ck = ky[ky["HT"] == "CK"].groupby(["HL", "POS", "STK"])["In"].sum()
+    dt = ky[ky["HT"] == "DTTM"]
+    dt_g = dt.groupby(["HL", "POS", "STK"])["In"].sum()
+    for _, r in ky[~ky["HT"].isin(["CK", "DTTM", "SMP"])].iterrows():
+        bo_qua.append(("ACB", r["HL"], r["In"], f"Tiền vào chưa có Hình thức CK/DTTM/SMP: {r['ND'][:60]}"))
+    # PTTM theo ngay MO bill (cot Gio vao co ngay khi mo hom truoc; khong co -> ngay KAS), giong so quy MISA 20-27/11
+    bk = kq["b"].copy()
+    mo = pd.to_datetime(bk["Giờ vào"].astype(str).str.extract(r"(\d{2}/\d{2}/\d{4})")[0], format="%d/%m/%Y")
+    bk["NgayMo"] = mo.fillna(bk["NgayKAS"])
+    pt = bk[bk["NgayMo"].between(tu, den) & (bk["TM"] > 0)].groupby(["NgayMo", "POS"])["TM"].sum()
+    # NTTK SMP (thu khach): SMP.xlsx theo POS x NGAY BAN - giong PTTM
+    sg, smp_gd_max = smp_theo_ngay_ban(kq["s"], M)
+    sg = sg[sg["NgayBan"].between(tu, den)]
+    for _, r in sg[sg["POS"].isna()].iterrows():
+        bo_qua.append(("NTTK SMP", r["NgayBan"], r["Tien"], f"SMP.xlsx: mã chi nhánh {r['Mã chi nhánh']} không có trong "
+                                                            "MaThongKe → bổ sung cột Mã SmartPay"))
+    sm_g = sg.dropna(subset=["POS"]).groupby(["NgayBan", "POS"])["Tien"].sum()
+    # ngay ban cuoi chi du khi file SMP xuat sau gio dong cua (>= 22h) hoac sang ngay sau
+    smp_ngay_du = smp_gd_max.normalize() if smp_gd_max.hour >= 22 else smp_gd_max.normalize() - timedelta(days=1)
+    # CTNB SMP (chuyen ve ACB): SMP_CK.xlsx theo POS x Ngay CK - giong PCTM
+    c = load_smp_ck(f["SMP_CK"], M)
+    ck_dot = c[c["NgayCK"].between(tu, den)]
+    for _, r in ck_dot[ck_dot["POS"].isna()].iterrows():
+        bo_qua.append(("CTNB SMP", r["NgayCK"], r["Tien"], f"SMP_CK: không xác định được POS (mã chi nhánh "
+                                                           f"{r['Mã chi nhánh']}) → sửa SMP_CK"))
+    ct_g = ck_dot.dropna(subset=["POS"]).groupby(["NgayCK", "POS"])["Tien"].sum()
+    co_dot = set(c["NgayCK"].dropna())
+    for d in pd.date_range(tu, min(den, gd_max.normalize())):
+        if d.weekday() < 5 and d not in co_dot:
+            bo_qua.append(("CTNB SMP", d, 0, "Ngày thường nhưng SMP_CK chưa có đợt chuyển này (thiếu file mail?)"))
+
+    ngay = lambda s_: s_.groupby(level=0).sum() if len(s_) else pd.Series(dtype=float)
+    ck_ngay = loc("NTTK_ACB", "NTTK ACB", ngay(ck))
+    pc_ngay = loc("PC", "PCTM", ngay(dt_g))
+    pt_ngay = loc("PT", "PTTM", ngay(pt))
+    smp_ngay = loc("NTTK_SMP", "NTTK SMP", ngay(sm_g))
+    ct_ngay = loc("CTNB_SMP", "CTNB SMP", ngay(ct_g))
+    so = chon_so({"NTTK_ACB": ck_ngay, "PC": pc_ngay, "PT": pt_ngay, "NTTK_SMP": smp_ngay, "CTNB_SMP": ct_ngay},
+                 misa, so_cli)
+
+    # ---- 1. NTTK ACB + lai
+    rows = []
+    for (d, p, stk), v in ck.items():
+        if d not in ck_ngay:
+            continue
+        m, hl = M.loc[p], vn(d)
+        dg = f"Thu tiền bán hàng {m['DV']} (ACB) ngày {hl}"
+        rows.append([(stk, "@"), (hl, "@"), (hl, "@"), (f"NTTK/ACB/{ma_pos(p)}/{d:%y%m}/{so['NTTK_ACB'][d]}", "@"),
+                     (m["DV"], "@"), (m["KH"], "@"), (m["KM"], "@"), (m["TKCK"], "@"), (int(v), "#,##0"),
+                     (dg, None), (dg, None), (131, "@"), (m["KH"], ACC), (m["DV"], ACC), (LY_DO_THU, None)])
+    for d in sorted(ck_ngay):
+        g = ck[ck.index.get_level_values(0) == d]
+        kt.append(("NTTK ACB", d, len(g), int(g.sum()), "Sao kê ACB, Hình thức = CK (trừ lãi)", int(g.sum()), None,
+                   f"số /{so['NTTK_ACB'][d]}"))
+    # lai: so rieng NTTK/ACB/yymm/00N (khong co POS), tiep so lon nhat tren MISA
+    so_lai = {}
+    for _, r in lai.sort_values("STK").iterrows():
+        yymm = f"{r['HL']:%y%m}"
+        if yymm not in so_lai:
+            cu = misa[misa["SoCT"].str.match(rf"^NTTK/ACB/{yymm}/\d{{3}}$")] if len(misa) else misa
+            so_lai[yymm] = int(cu["SoCT"].str[-3:].astype(int).max()) if len(cu) else 0
+        if r["HL"] in da_co["NTTK_ACB"] and len(misa[(misa["Ngay"] == r["HL"]) & misa["SoCT"].str.match(r"^NTTK/ACB/\d{4}/\d{3}$")]):
+            bo_qua.append(("Lãi ACB", r["HL"], r["In"], "Ngày này đã có phiếu lãi trên MISA → không tạo lại"))
+            continue
+        so_lai[yymm] += 1
+        m, hl = M.loc[r["POS"]], vn(r["HL"])
+        dg = f"Lãi ngân hàng ACB tháng {r['HL']:%m/%Y} - {r['STK']}"
+        rows.append([(r["STK"], "@"), (hl, "@"), (hl, "@"), (f"NTTK/ACB/{yymm}/{so_lai[yymm]:03d}", "@"),
+                     ("HOS_KT", "@"), (None, "@"), ("HOS_12", "@"), (m["TKCK"], "@"), (int(r["In"]), "#,##0"),
+                     (dg, None), (dg, None), (515, "@"), (None, ACC), ("HOS_KT", ACC), ("Thu khác", None)])
+        kt.append(("Lãi ACB", r["HL"], 1, int(r["In"]), "Sao kê ACB, LAI NHAP VON", int(r["In"]), None,
+                   f"NTTK/ACB/{yymm}/{so_lai[yymm]:03d} – TK {r['STK']}, Có 515"))
+    wb = Workbook()
+    sheet_import(wb, "NTTK", H_TK, W_TK, rows, 9, first=True)
+    out = [os.path.join(thu_muc, f"IMPORT_TK_{tu:%d}-{den:%d%m%Y}.xlsx")]
+    luu(wb, out[-1])
+
+    # ---- 2. NTTK SMP (ngay ban, SMP.xlsx) + CTNB SMP (Ngay CK, SMP_CK.xlsx)
+    rows, rows_ct = [], []
+    p1 = M.loc["P1"]
+    for (d, p), v in sm_g.items():
+        if d not in smp_ngay:
+            continue
+        m, ng = M.loc[p], vn(d)
+        dg = f"Thu tiền bán hàng {m['DV']} (SMP) ngày {ng}"
+        rows.append([(d, "dd/mm/yyyy"), (d, DMY), (f"NTTK/SMP/{ma_pos(p)}/{d:%y%m}/{so['NTTK_SMP'][d]}", "@"),
+                     (m["DV"], "@"), (m["KH"], "@"), (m["KM"], "@"), (m["TKSMP"], "@"), (131, "@"), (int(v), ACC),
+                     (dg, None), (dg, None), (m["KH"], "@"), (m["DV"], "@"), (m["NOPSMP"], "@"), (LY_DO_THU, None)])
+    for d in sorted(smp_ngay):
+        g = sm_g[sm_g.index.get_level_values(0) == d]
+        n_gd = int((sg["NgayBan"] == d).sum())
+        kt.append(("NTTK SMP", d, len(g), int(g.sum()), "SMP.xlsx, GD thành công theo ngày bán", int(g.sum()), None,
+                   f"số /{so['NTTK_SMP'][d]}; {n_gd} GD cà thẻ"))
+    for (d, p), v in ct_g.items():
+        if d not in ct_ngay:
+            continue
+        m = M.loc[p]
+        ly = f"SmartPay chuyển tiền ngày  {d:%d/%m/%Y}"
+        rows_ct.append([(d, DMY), (d, DMY), (int(v), "#,##0"),
+                        (f"CTNB/SMP/{d:%y%m}/{so['CTNB_SMP'][d]:02d}", None), (m["TKSMP"], None),
+                        (m["DV"], None), (ly, None), (ly, None), (m["KMNOP"], "@"), (m["NOPSMP"], "@"),
+                        (str(p1["STK"]), "@"), (p1["TKCK"], "@"), (m["DV"], "@")])
+    acb_smp = a[(a["HT"] == "SMP") & (a["In"] > 0)]
+    dung = set()
+    for d in sorted(ct_ngay):
+        g = ct_g[ct_g.index.get_level_values(0) == d]
+        tong = g.sum()
+        khop = acb_smp[~acb_smp.index.isin(dung) & ((acb_smp["In"] - tong).abs() < 1)
+                       & acb_smp["GD"].between(d, d + timedelta(days=5))]
+        if len(khop):
+            dung.add(khop.index[0])
+            ghi = f"ACB 317806688 nhận {khop.iloc[0]['GD']:%d/%m} (SMP THANH TOAN, khớp số tiền)"
+        else:
+            ghi = "CHƯA thấy dòng SMP THANH TOAN khớp số tiền trên ACB"
+        kt.append(("CTNB SMP", d, len(g), int(tong), "Dòng SMP về ACB 317806688",
+                   int(khop.iloc[0]["In"]) if len(khop) else None, None, f"số /{so['CTNB_SMP'][d]:02d}; {ghi}"))
+    # 11213 cuoi ky = GD ca the (ngay ban <= den) chua nam trong dot chuyen SMP_CK nao (Ngay CK <= den), khop ma bill + so tien
+    R = r"(?<![A-Z0-9])(P\d{7})(?!\d)"
+    sa, _ = smp_theo_ngay_ban(kq["s"], M)
+    sa = sa[sa["NgayBan"] <= den].copy()
+    sa["Code"] = sa["Mô tả"].astype(str).str.upper().str.extract(R)[0]
+    cc = c[c["NgayCK"] <= den].copy()
+    cc["Code"] = cc["Mô tả"].astype(str).str.upper().str.extract(R)[0]
+    if "Mã bill" in cc.columns:
+        cc["Code"] = cc["Mã bill"].astype(str).str.upper().str.extract(R)[0].fillna(cc["Code"])
+    da_chuyen = cc.groupby(["Code", "Tien"]).size().to_dict()
+    sa = sa.sort_values("GD")
+    sa["n"] = sa.groupby(["Code", "Tien"]).cumcount() + 1
+    sa["Treo"] = [pd.isna(x) or n > da_chuyen.get((x, t), 0) for x, t, n in zip(sa["Code"], sa["Tien"], sa["n"])]
+    treo = sa[sa["Treo"]]
+    for p in sorted(M.index):
+        g = treo[treo["POS"] == p]
+        if len(g):
+            kt.append(("11213 cuối kỳ", den, len(g), int(g["Tien"].sum()), f"{p}: cà thẻ chưa có trong đợt SMP_CK",
+                       None, None, "ngày bán " + ", ".join(f"{d:%d/%m}" for d in sorted(set(g["NgayBan"])))
+                       + ("; có GD Mô tả không có mã bill → kiểm tra tay" if g["Code"].isna().any() else "")))
+    if not len(treo):
+        kt.append(("11213 cuối kỳ", den, 0, 0, "Mọi GD cà thẻ đã nằm trong đợt SMP_CK", None, None, "11213 phải = 0"))
+    if rows or rows_ct:
+        wb = Workbook()
+        sheet_import(wb, "NTTK (SMP)", H_SMP, W_SMP, rows, 9, first=True)
+        sheet_import(wb, "CTNB_SMP", H_CTNB, W_CTNB, rows_ct, 3, label="CTNB: SMP", label_col=1)
+        out.append(os.path.join(thu_muc, f"IMPORT_SMP_{tu:%d}-{den:%d%m%Y}.xlsx"))
+        luu(wb, out[-1])
+
+    # ---- 3. PTTM (ngay ban) + PCTM (ngay hieu luc)
+    rows_pt = []
+    for (d, p), v in pt.items():
+        if d not in pt_ngay:
+            continue
+        m, ng = M.loc[p], vn(d)
+        dg = f"Thu tiền bán hàng {m['DV']} (TM) ngày {ng}"
+        rows_pt.append([(d, DMY), (d, DMY), (f"PT/{ma_pos(p)}/{d:%y%m}/{so['PT'][d]}", "@"), (m["DV"], "@"),
+                        (m["KH"], "@"), (m["KM"], "@"), (m["TKTM"], "@"), ("131", "@"), (int(v), ACC),
+                        (dg, None), (dg, None), (m["KH"], "@"), (m["DV"], "@"), (LY_DO_THU, None)])
+    for d in sorted(pt_ngay):
+        g = pt[pt.index.get_level_values(0) == d]
+        kt.append(("PTTM", d, len(g), int(g.sum()), "Tiền mặt KAS (đối soát, đã chia theo sao kê)", int(g.sum()), None,
+                   f"số /{so['PT'][d]}"))
+    rows_pc = []
+    for (d, p, stk), v in dt_g.items():
+        if d not in pc_ngay:
+            continue
+        m, hl = M.loc[p], vn(d)
+        g = dt[(dt["HL"] == d) & (dt["STK"] == stk)]
+        nb = sorted({ds.ngay_ban_nop(s_, t)[0] for s_, t in zip(g["ND"], g["GD"])} - {None})
+        dg = f"{m['DV']} nộp tiền bán hàng ngày " + (", ".join(f"{x:%d/%m}" for x in nb[:-1]) + (", " if len(nb) > 1 else "")
+                                                     + f"{nb[-1]:%d/%m/%Y}" if nb else hl)
+        rows_pc.append([(stk, None), (hl, DMY), (hl, DMY), (f"PC/{ma_pos(p)}/{d:%y%m}/{so['PC'][d]}", None),
+                        (m["DV"], None), (m["TKCK"], None), (m["TKTM"], None), (int(v), "#,##0"), (dg, None), (dg, None),
+                        (m["DV"], ACC), (m["KMNOP"], None), ("Gửi tiền vào ngân hàng", None)])
+    for d in sorted(pc_ngay):
+        g = dt_g[dt_g.index.get_level_values(0) == d]
+        kt.append(("PCTM", d, len(g), int(g.sum()), "Sao kê ACB, Hình thức = DTTM", int(g.sum()), None,
+                   f"số /{so['PC'][d]}"))
+    wb = Workbook()
+    sheet_import(wb, "PTTM_MISA", H_PT, W_PT, rows_pt, 9, label="Phiếu Thu tiền mặt", label_col=1, first=True)
+    sheet_import(wb, "PCTM_MISA", H_PC, W_PC, rows_pc, 8, label="Phiếu Chi CTNB POS nộp tiền", label_col=2)
+    out.append(os.path.join(thu_muc, f"IMPORT_DTTM_{tu:%d}-{den:%d%m%Y}.xlsx"))
+    luu(wb, out[-1])
+
+    # ---- kiem tra
+    thu_tu = ["NTTK ACB", "Lãi ACB", "PCTM", "PTTM", "NTTK SMP", "CTNB SMP", "11213 cuối kỳ"]
+    kt.sort(key=lambda r: (thu_tu.index(r[0]), r[1]))
+    out.append(os.path.join(thu_muc, f"KiemTra_Import_{tu:%d}-{den:%d%m%Y}.xlsx"))
+    bang_kiem_tra(out[-1], kt, bo_qua, misa_vs_acb(thu_muc, a, M))
+
+    print()
+    for loai, d, n, tien, dc_ten, dc, _, ghi in kt:
+        lech = "" if dc is None or abs(tien - dc) < 1 else f"  LỆCH {ds.vnd(tien - dc)}"
+        if loai.startswith("11213"):
+            print(f"  {loai:<16} {d:%d/%m}  {n:>2} GD     {ds.vnd(tien):>14}   {dc_ten.split(':')[0]} – {ghi}")
+            continue
+        print(f"  {loai:<16} {d:%d/%m}  {n:>2} phiếu  {ds.vnd(tien):>14}   {ghi}{lech}")
+    if bo_qua:
+        print(f"\n  {len(bo_qua)} mục KHÔNG đưa vào import (xem sheet 'Khong dua vao import'):")
+        for loai, d, v, ly in bo_qua[:12]:
+            print(f"    {loai:<9} {d:%d/%m}  {ds.vnd(v):>14}  {ly}")
+    print()
+    for x in out:
+        print("  ->", os.path.basename(x))
+
+
+if __name__ == "__main__":
+    main()
