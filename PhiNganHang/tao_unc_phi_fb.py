@@ -45,7 +45,7 @@ MA_NCC = "NH_ACB"
 LY_DO_CHI = "Chi mua ngoài có hóa đơn"
 THUE_SUAT = 10
 TK_THUE = 1331
-NHOM_HHDV = 4
+NHOM_HHDV = 1
 NGAY_TOI_DA = 7          # hoa don phi xuat tre toi da bao nhieu ngay sau ngay hieu luc
 
 HEADER = ['Phương thức thanh toán', 'Ngày hạch toán (*)', 'Ngày chứng từ (*)', 'Số chứng từ (*)', 'TK Nợ (*)',

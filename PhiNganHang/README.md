@@ -10,7 +10,7 @@ lấy HĐ sớm nhất chưa dùng), tách tiền trước thuế / GTGT 10% và
 | 317806688 | ADS cho HR (tuyển dụng) | 11212.P1 |
 | 42152157 | ADS cho Marketing | 11212.MA |
 
-Nợ 64236 · Khoản mục HOS_03.6 · Đối tượng / NCC NH_ACB · Mã đơn vị = Mã thống kê: HOS_NS (HR), HOS_MA (Marketing) · Thuế 1331 · Nhóm HHDV 4.
+Nợ 64236 · Khoản mục HOS_03.6 · Đối tượng / NCC NH_ACB · Mã đơn vị = Mã thống kê: HOS_NS (HR), HOS_MA (Marketing) · Thuế 1331 · Nhóm HHDV mua vào 1.
 Sửa nội dung / khoản mục / đơn vị ở khối `TAI_KHOAN` đầu file `tao_unc_phi_fb.py`.
 
 ## Cách chạy
