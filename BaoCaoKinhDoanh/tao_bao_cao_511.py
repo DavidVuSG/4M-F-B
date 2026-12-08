@@ -739,18 +739,48 @@ def write_report(fr, warnings, out_path, src_name):
     wb.save(out_path)
 
 
+def find_source(argv) -> str:
+    """File nguồn: tham số dòng lệnh, hoặc file mặc định, hoặc file *Reconcile*.xlsx cùng thư mục."""
+    import glob
+    import os
+    if len(argv) > 1:
+        return argv[1]
+    default = "4MFB_Reconcile báo cáo 2026.xlsx"
+    if os.path.exists(default):
+        return default
+    found = sorted(f for f in glob.glob("*Reconcile*.xlsx") if not os.path.basename(f).startswith("~$"))
+    if not found:
+        raise FileNotFoundError(
+            f'Không tìm thấy file nguồn "{default}" trong thư mục {os.getcwd()}')
+    return found[-1]
+
+
 def main(argv):
-    src = argv[1] if len(argv) > 1 else "4MFB_Reconcile báo cáo 2026.xlsx"
-    out = argv[2] if len(argv) > 2 else "BaoCao_TongThe_511.xlsx"
-    d = read_511(src)
-    warnings = check_and_fix(d)
-    fr = build_frame(d)
-    write_report(fr, warnings, out, src.split("/")[-1])
+    import os
+    try:
+        src = find_source(argv)
+        out = argv[2] if len(argv) > 2 else "BaoCao_TongThe_511.xlsx"
+        print(f"Đang đọc: {src}")
+        d = read_511(src)
+        warnings = check_and_fix(d)
+        fr = build_frame(d)
+        write_report(fr, warnings, out, os.path.basename(src))
+    except PermissionError as e:
+        print(f"LỖI: Không ghi/đọc được file ({e.filename}). "
+              "Hãy ĐÓNG file đó trong Excel rồi chạy lại.")
+        return 1
+    except FileNotFoundError as e:
+        print(f"LỖI: {e}")
+        return 1
+    except KeyError as e:
+        print(f"LỖI: Không tìm thấy sheet {e} trong file nguồn.")
+        return 1
     print(f"Đã tạo {out}: {len(fr['units'])} đơn vị, {len(fr['months'])} tháng "
           f"({fr['months'][0].label} – {fr['months'][-1].label}), {len(warnings)} cảnh báo.")
     for w in warnings:
         print("  -", w[0], w[1], w[2], "|", w[3])
+    return 0
 
 
 if __name__ == "__main__":
-    main(sys.argv)
+    sys.exit(main(sys.argv))
