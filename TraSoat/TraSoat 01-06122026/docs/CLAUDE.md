@@ -95,6 +95,8 @@ Hằng số: HOS_15, DM0011 (NVK voucher, làm riêng), SmartPay_00000231 / 9800
 - Hình thức trên KAS **chỉ tham khảo**, hình thức thật theo sao kê (CK = ACB, SMP = SMP.xlsx, DTTM = tiền mặt POS nộp).
 - Mỗi bill KAS phải nằm đúng 1 chỗ: CK / SMP / TM / **Không thu** (Marketing, KOC, R&D, khách nợ). Xem sheet **Doi chieu bill** trong KiemTra_Import: dòng "Chênh lệch" phải ≈ 0, "Bill SÓT" phải = 0.
 - Bill marketing lấy từ ghi chú KAS **và** sheet Note (Type MARKETING) của báo cáo làm tay `*BAO CAO DOANH THU*.xlsx` đặt trong thư mục kỳ.
+- **PTTM và NTTK SMP (thu khách, Có 131) theo ngày bill KAS** = ngày bán (ngày mở bill, như sheet ngày của báo cáo làm tay; bill qua đêm KAS ghi ngày đóng ở cột "Ngày" vẫn tính ngày mở). GD cà thẻ lấy ngày của bill nó gắn vào. Script tự quét từ đầu tháng của `--tu` khi có sổ MISA của loại phiếu đó, nên `--tu` (theo NTTK ACB) không làm rơi ngày cũ.
+- Cần **Sổ tiền gửi TK 112 tổng hợp mọi tài khoản** (có 11213.Px) để kiểm NTTK SMP đã nhập; chỉ có sổ TK 317806688 thì NTTK SMP trước `--tu` báo "CHƯA KIỂM ĐƯỢC".
 - Ngày đã nhập MISA mà thiếu (bill đổi hình thức sang tiền mặt, bill qua đêm) → script tạo **phiếu bổ sung** PT, không sửa phiếu cũ.
 - Sheet **Bill ngoai KAS**: dòng "KAS XUẤT THIẾU" → xuất lại KAS rồi chạy lại.
 

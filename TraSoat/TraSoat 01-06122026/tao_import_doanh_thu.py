@@ -64,19 +64,25 @@ def ngay_smp_misa(thu_muc):
     from openpyxl import load_workbook
     fs = sorted(glob.glob(os.path.join(thu_muc, "So_tien_gui_ngan_hang*.xlsx")), key=os.path.getmtime)
     kq = {"NTTK_SMP": set(), "CTNB_SMP": set(), "TIEN_SMP": {}}
-    if fs:
-        for r in load_workbook(fs[-1], read_only=True, data_only=True).worksheets[0].iter_rows(min_row=5, values_only=True):
+    # doc het cac file so (vd 1 file TK 317806688 + 1 file TK 112 tong hop co 11213.Px); dong trung giua 2 file bo
+    dong = {}
+    for f in fs:
+        if os.path.basename(f).startswith("~$"):
+            continue
+        for r in load_workbook(f, read_only=True, data_only=True).worksheets[0].iter_rows(min_row=5, values_only=True):
             if isinstance(r[2], str) and isinstance(r[0], datetime):
-                du = str(r[4] or "")
-                if r[2].startswith("NTTK/SMP") and du == "131":
-                    d = pd.Timestamp(r[0]).normalize()
-                    kq["NTTK_SMP"].add(d)
-                    m = re.match(r"NTTK/SMP/P(\d{2})/", r[2])
-                    if m:
-                        k = (d, f"P{int(m.group(1))}")
-                        kq["TIEN_SMP"][k] = kq["TIEN_SMP"].get(k, 0) + (r[5] or 0)
-                elif r[2].startswith("CTNB/SMP") and du.startswith("11213"):
-                    kq["CTNB_SMP"].add(pd.Timestamp(r[0]).normalize())
+                dong[(r[0], r[2], str(r[4] or ""), r[5], r[6])] = r
+    for r in dong.values():
+        du = str(r[4] or "")
+        if r[2].startswith("NTTK/SMP") and du == "131":
+            d = pd.Timestamp(r[0]).normalize()
+            kq["NTTK_SMP"].add(d)
+            m = re.match(r"NTTK/SMP/P(\d{2})/", r[2])
+            if m:
+                k = (d, f"P{int(m.group(1))}")
+                kq["TIEN_SMP"][k] = kq["TIEN_SMP"].get(k, 0) + (r[5] or 0)
+        elif r[2].startswith("CTNB/SMP") and du.startswith("11213"):
+            kq["CTNB_SMP"].add(pd.Timestamp(r[0]).normalize())
     return kq
 
 
@@ -126,6 +132,15 @@ def so_ctnb_misa(thu_muc):
     return da, so_max
 
 
+def ngay_bill_smp(sg, bk):
+    """NTTK SMP theo NGAY BILL KAS: GD ca the da gan bill (Code sau doi soat) -> ngay ban cua bill (= ngay mo bill,
+    giong PTTM va bao cao doanh thu); GD chua gan bill -> ngay ca the (truoc 6h -> hom truoc)."""
+    ngay = bk.set_index("Bill")["NgayMo"]
+    sg = sg.copy()
+    sg["NgayBan"] = sg["Code"].map(ngay).fillna(sg["NgayBan"]) if "Code" in sg.columns else sg["NgayBan"]
+    return sg
+
+
 def smp_theo_ngay_ban(s, M):
     """NTTK SMP: GD Thanh cong tren SMP.xlsx, cong So tien thuc tra theo POS x ngay ban.
     Tra ve (DataFrame GD da them NgayBan, ngay ca the cuoi cung)."""
@@ -144,7 +159,7 @@ def smp_theo_ngay_ban(s, M):
     return ok, gd.max()
 
 
-def doi_chieu_bill(kq, bk, sa, tu, den, ck_ngay, smp_ngay, pt_ngay, so, da_co, bo_sung, hl_du):
+def doi_chieu_bill(kq, bk, sa, tu, den, ck_ngay, smp_ngay, pt_ngay, so, da_co, bo_sung, hl_du, tu_smp=None):
     """1 dong / bill KAS (ngay ban trong ky): tien CK / SMP / TM / khong thu theo sao ke + phieu MISA chua tien do.
     Kiem: phai thu = CK + SMP + TM + khong thu (con lech -> bill bi sot hoac thu sai)."""
     b = bk[bk["NgayMo"].between(tu, den)].copy()
@@ -156,6 +171,8 @@ def doi_chieu_bill(kq, bk, sa, tu, den, ck_ngay, smp_ngay, pt_ngay, so, da_co, b
             return f"MISA + {pfx}/{ma_pos(p)}/{d:%y%m}/{so[loai][d]} (bổ sung)"
         if d in ngay_misa:
             return f"Đã có trên MISA {d:%d/%m}"
+        if loai == "NTTK_SMP" and tu_smp is not None and d < tu_smp:
+            return f"CHƯA KIỂM ĐƯỢC ({d:%d/%m}) – thiếu sổ TK 11213"
         if d in ngay_tao:
             return f"{pfx}/{ma_pos(p)}/{d:%y%m}/{so[loai][d]}"
         if d < tu:
@@ -352,10 +369,20 @@ def main():
     bk = kq["b"].copy()
     mo = pd.to_datetime(bk["Giờ vào"].astype(str).str.extract(r"(\d{2}/\d{2}/\d{4})")[0], format="%d/%m/%Y")
     bk["NgayMo"] = mo.fillna(bk["NgayKAS"])
-    pt = bk[bk["NgayMo"].between(tu, den) & (bk["TM"] > 0)].groupby(["NgayMo", "POS"])["TM"].sum()
+    # THU KHACH (Co 131) theo NGAY BILL KAS, khong bo sot bill: co so MISA cua loai phieu do thi quet tu dau thang
+    # (ngay da nhap -> chi bo sung phan thieu), khong co so thi chi tu --tu
+    dau_thang = tu.replace(day=1)
+    tu_pt = dau_thang if (misa["Loai"] == "PT").any() else tu
+    tu_smp = dau_thang if da_co["NTTK_SMP"] else tu
+    if not da_co["NTTK_SMP"] and tu > dau_thang:
+        bo_qua.append(("NTTK SMP", dau_thang, 0, f"Sổ tiền gửi không có phiếu NTTK/SMP (thiếu TK 11213) → NTTK SMP chỉ tạo "
+                                                 f"từ {tu:%d/%m}, chưa kiểm được {dau_thang:%d/%m}–{tu - timedelta(days=1):%d/%m}: "
+                                                 "xuất Sổ tiền gửi TK 112 (tổng hợp mọi TK) bỏ vào thư mục"))
+    pt = bk[bk["NgayMo"].between(tu_pt, den) & (bk["TM"] > 0)].groupby(["NgayMo", "POS"])["TM"].sum()
     # NTTK SMP (thu khach): SMP.xlsx theo POS x NGAY BAN - giong PTTM
     sg, smp_gd_max = smp_theo_ngay_ban(kq["s"], M)
-    sg = sg[sg["NgayBan"].between(tu, den)]
+    sg = ngay_bill_smp(sg, bk)
+    sg = sg[sg["NgayBan"].between(tu_smp, den)]
     for _, r in sg[sg["POS"].isna()].iterrows():
         bo_qua.append(("NTTK SMP", r["NgayBan"], r["Tien"], f"SMP.xlsx: mã chi nhánh {r['Mã chi nhánh']} không có trong "
                                                             "MaThongKe → bổ sung cột Mã SmartPay"))
@@ -410,7 +437,7 @@ def main():
 
     da_co_goc = {k: set(v) for k, v in da_co.items() if isinstance(v, set)}
     pt = bu("PT", "PTTM", pt, pt_misa, True)
-    sm_g = bu("NTTK_SMP", "NTTK SMP", sm_g, da_co["TIEN_SMP"], False)
+    sm_g = bu("NTTK_SMP", "NTTK SMP", sm_g, da_co["TIEN_SMP"], bool(da_co["NTTK_SMP"]))
 
     ngay = lambda s_: s_.groupby(level=0).sum() if len(s_) else pd.Series(dtype=float)
     ck_ngay = loc("NTTK_ACB", "NTTK ACB", ngay(ck))
@@ -504,7 +531,7 @@ def main():
     # 11213 cuoi ky = GD ca the (ngay ban <= den) chua nam trong dot chuyen SMP_CK nao (Ngay CK <= den), khop ma bill + so tien
     R = r"(?<![A-Z0-9])(P\d{7})(?!\d)"
     sa, _ = smp_theo_ngay_ban(kq["s"], M)
-    sa_all = sa.copy()
+    sa_all = ngay_bill_smp(sa.copy(), bk)
     sa = sa[sa["NgayBan"] <= den].copy()
     sa["Code"] = sa["Mô tả"].astype(str).str.upper().str.extract(R)[0]
     cc = c[c["NgayCK"] <= den].copy()
@@ -624,7 +651,8 @@ def main():
     kt.sort(key=lambda r: (thu_tu.index(r[0]), r[1]))
     out.append(os.path.join(thu_muc, f"KiemTra_Import_{tu:%d}-{den:%d%m%Y}.xlsx"))
     bang_kiem_tra(out[-1], kt, bo_qua, misa_vs_acb(thu_muc, a, M))
-    dcb = doi_chieu_bill(kq, bk, sa_all, tu, den, ck_ngay, smp_ngay, pt_ngay, so, da_co_goc, bo_sung, hl_du)
+    dcb = doi_chieu_bill(kq, bk, sa_all, min(tu_pt, tu_smp), den, ck_ngay, smp_ngay, pt_ngay, so, da_co_goc, bo_sung, hl_du,
+                         tu_smp)
     ghi_doi_chieu_bill(out[-1], dcb, kq)
 
     print()
