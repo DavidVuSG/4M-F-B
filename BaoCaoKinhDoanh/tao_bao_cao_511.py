@@ -35,7 +35,7 @@ ONLINE_CODE = "ONL"
 BREAKFAST_CODE = "POS001"
 
 # ---------- định dạng ----------
-MIL = '#,##0,,;[Red]-#,##0,,;"-"'          # hiển thị theo triệu đồng
+MIL = '#,##0;[Red]-#,##0;"-"'                # số tiền: đồng (VND) đầy đủ
 PCT = '0.0%;[Red]-0.0%;"-"'
 NAVY = "1F3864"
 HEAD_FILL = PatternFill("solid", fgColor=NAVY)
@@ -358,7 +358,7 @@ def write_report(fr, warnings, out_path, src_name):
     ws.title = "Tổng quan"
     title(ws, "BÁO CÁO TỔNG THỂ DOANH THU THEO NHÀ HÀNG (TK 511)",
           f"Dữ liệu: T{months[0].month:02d}/{months[0].year} – {last.label}  •  "
-          f"ĐVT: triệu đồng  •  Nguồn: {src_name}, sheet 511")
+          f"ĐVT: đồng (VND)  •  Nguồn: {src_name}, sheet 511")
 
     # KPI
     tot_prev_full = sum(ysum(c, prev) for c, _ in units) if prev else 0
@@ -381,7 +381,7 @@ def write_report(fr, warnings, out_path, src_name):
         ws.cell(4, c).alignment = CENTER
         cell = ws.cell(5, c, v)
         cell.number_format = fmt
-        cell.font = Font(bold=True, size=18, color=NAVY)
+        cell.font = Font(bold=True, size=14, color=NAVY)
         cell.alignment = CENTER
         cell.fill = SUB_FILL
     ws.row_dimensions[4].height = 32
@@ -434,7 +434,7 @@ def write_report(fr, warnings, out_path, src_name):
     note_r = total_row + 2
     notes = [
         "Ghi chú:",
-        "• Số tiền hiển thị theo triệu đồng (giá trị thật trong ô vẫn là đồng đầy đủ).",
+        "• Bảng số liệu tính bằng đồng (VND). Riêng trục biểu đồ hiển thị theo triệu đồng cho dễ đọc.",
         f"• POS001 gồm cả doanh thu Ăn sáng. Tăng trưởng cùng kỳ = {ytd_label}/{cur} so với {ytd_label}/{prev}.",
         "• 'Mới' = nhà hàng chưa có doanh thu cùng kỳ năm trước.",
         f"• Có {sum(1 for w in warnings if w[0]=='ĐÃ SỬA')} số sai đã được sửa trong báo cáo và "
@@ -443,7 +443,7 @@ def write_report(fr, warnings, out_path, src_name):
     for i, t in enumerate(notes):
         ws.cell(note_r + i, 1, t).font = BOLD if i == 0 else Font(italic=True, color="595959")
 
-    widths = [9, 26, 14, 14, 14, 13, 11, 11, 15, 11, 11, 14]
+    widths = [9, 26, 17, 17, 17, 13, 11, 11, 18, 11, 11, 16]
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = ws.cell(H + 1, 3)
@@ -478,7 +478,7 @@ def write_report(fr, warnings, out_path, src_name):
     # ------------------------------------------------------------------ Theo tháng
     def month_sheet(name, heading, getter, fmt=MIL, add_year_totals=True, total_row_label="TỔNG CỘNG"):
         s = wb.create_sheet(name)
-        title(s, heading, f"ĐVT: {'triệu đồng' if fmt == MIL else '%'}  •  {months[0].label} – {last.label}")
+        title(s, heading, f"ĐVT: {'đồng (VND)' if fmt == MIL else '%'}  •  {months[0].label} – {last.label}")
         HR = 4
         s.cell(HR, 1, "Mã")
         s.cell(HR, 2, "Nhà hàng")
@@ -522,7 +522,7 @@ def write_report(fr, warnings, out_path, src_name):
         s.column_dimensions["A"].width = 9
         s.column_dimensions["B"].width = 26
         for cc in range(3, last_c + 1):
-            s.column_dimensions[get_column_letter(cc)].width = 11
+            s.column_dimensions[get_column_letter(cc)].width = 16 if fmt == MIL else 14
         s.freeze_panes = s.cell(HR + 1, 3)
         return s, HR, lr, rr, cols
 
@@ -613,7 +613,7 @@ def write_report(fr, warnings, out_path, src_name):
     mcols3 = [cc for k, _, cc in cols3 if k == "m"]
     # Bảng phụ dạng dọc để vẽ cột chồng 100%
     aux = tr3 + 3
-    s3.cell(aux, 1, "Bảng phụ cho biểu đồ (doanh thu, triệu đồng)").font = Font(italic=True, color="808080")
+    s3.cell(aux, 1, "Bảng phụ cho biểu đồ (doanh thu, đồng)").font = Font(italic=True, color="808080")
     s3.cell(aux + 1, 1, "Tháng")
     for j, (code, uname) in enumerate(units):
         s3.cell(aux + 1, 2 + j, unit_label(code, uname))
@@ -636,7 +636,7 @@ def write_report(fr, warnings, out_path, src_name):
 
     # ------------------------------------------------------------------ Thức ăn - Nước uống
     s4 = wb.create_sheet("Thức ăn - Nước uống")
-    title(s4, "CƠ CẤU THỨC ĂN – NƯỚC UỐNG THEO NHÀ HÀNG", "ĐVT: triệu đồng")
+    title(s4, "CƠ CẤU THỨC ĂN – NƯỚC UỐNG THEO NHÀ HÀNG", "ĐVT: đồng (VND)")
     HR4 = 4
     hdr4 = ["Mã", "Nhà hàng"]
     for y in years:
@@ -676,7 +676,7 @@ def write_report(fr, warnings, out_path, src_name):
     s4.column_dimensions["A"].width = 9
     s4.column_dimensions["B"].width = 26
     for cc in range(3, len(hdr4) + 1):
-        s4.column_dimensions[get_column_letter(cc)].width = 13
+        s4.column_dimensions[get_column_letter(cc)].width = 16
     s4.freeze_panes = "C5"
 
     # ------------------------------------------------------------------ Kiểm tra dữ liệu
