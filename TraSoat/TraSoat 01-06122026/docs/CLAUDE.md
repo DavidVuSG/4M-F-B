@@ -23,7 +23,7 @@ Máy công ty: Windows, Python 3.13 bản MS Store, pandas 2.x và openpyxl. Kh�
 py doi_soat_doanh_thu.py "data\T12.2026\01-06"
 
 :: 2) Import MISA: cần thêm SMP_CK.xlsx, MaThongKe.xlsx và sổ MISA (nếu có)
-py tao_import_doanh_thu.py "data\T12.2026\01-06" --tu 01/12/2026 --den 06/12/2026 --so ACB=1,PC=1,PT=1,SMP=1,CTNB=1
+py tao_import_doanh_thu.py "data\T12.2026\01-06" --tu 01/12/2026 --den 06/12/2026 --so ACB=1,PC=1,PT=1,SMP=1,CTNB=1,MB=1
 ```
 
 - Hai script nhận **thư mục kỳ** làm tham số đầu. Nếu không truyền, script đọc thư mục chứa nó.
@@ -57,6 +57,7 @@ py tao_import_doanh_thu.py "data\T12.2026\01-06" --tu 01/12/2026 --den 06/12/202
 | PTTM | POS × ngày bán | tiền mặt KAS (sheet Tien mat) | ngày bán | Nợ 11112.Px / Có 131 |
 | NTTK SMP | POS × ngày bán | SMP.xlsx, GD Thành công, Số tiền thực trả | ngày bán | Nợ 11213.Px / Có 131 |
 | CTNB SMP | POS × Ngày CK | SMP_CK.xlsx | Ngày CK | Nợ 11212.P1 / Có 11213.Px (SmartPay_00000231 → 317806688) |
+| CTNB MB | 1 dòng sao kê | ACB tiền rút ra, Hình thức CTNB ("… - MB" → MBBANK, "- MAR" → MARKETING, hoặc ghi MBBANK/MARKETING ở cột Ghi chú) | hiệu lực | Nợ 11211.HO (MB 2250488888) hoặc 11212.MA (42152157) / Có 11212.Px; số `CTNB/YYMM/NN` mỗi dòng 1 số; file `IMPORT_CTNB_MB_*.xlsx`; `--so MB=n` |
 
 - **Ngày bán.** GD cà thẻ trước 6h sáng tính cho hôm trước (`GIO_CHOT = 6` trong import). Bill KAS lấy giờ Close − 5h (`GIO_CHOT = 5` trong đối soát).
 - **Số chứng từ.**

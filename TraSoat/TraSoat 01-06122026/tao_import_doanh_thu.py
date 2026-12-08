@@ -19,6 +19,9 @@ Phieu (1 dong / phieu, POS x ngay):
   NTTK SMP : GD Thanh cong tren SMP.xlsx, So tien thuc tra       ngay ban        No 11213.Px / Co 131
              (ngay ban = ngay ca the; ca the truoc 6h sang -> hom truoc; khop ngay ban KAS 1.592/1.592 GD T11)
   CTNB SMP : dot chuyen tien trong SMP_CK.xlsx                   Ngay CK         No 11212.P1 / Co 11213.Px
+  CTNB MB  : ACB tien rut ra Hinh thuc CTNB (ND '... - MB' / '- MAR' hoac Ghi chu MBBANK / MARKETING)
+             1 dong sao ke = 1 phieu CTNB/yymm/NN                ngay hieu luc   No 11211.HO | 11212.MA / Co 11212.Px
+             -> IMPORT_CTNB_MB_*.xlsx (--so MB=n; goi y = so CTNB/yymm lon nhat tren so tien gui + 1)
 """
 import os
 import re
@@ -75,6 +78,52 @@ def ngay_smp_misa(thu_muc):
                 elif r[2].startswith("CTNB/SMP") and du.startswith("11213"):
                     kq["CTNB_SMP"].add(pd.Timestamp(r[0]).normalize())
     return kq
+
+
+# CTNB ACB (TK POS) -> MBBank / Marketing: TYPE -> (so TK den, TK No). Ghi de bang sheet co cot TYPE trong MaThongKe.
+CTNB_DEN = {"MBBANK": ("2250488888", "11211.HO"), "MARKETING": ("42152157", "11212.MA")}
+H_MB = ["Ngày hạch toán (*)", "Ngày chứng từ (*)", "Số chứng từ (*)", "TK Có (*)", "Số tiền", "Lý do chuyển",
+        "Diễn giải (hạch toán)", "Mã thống kê", "Mã khoản mục chi phí", "Số tài khoản đi (*)", "Số tài khoản đến (*)",
+        "TK Nợ (*)", "Mã đơn vị"]
+W_MB = [13.0, 13.0, 15.0, 11.0, 15.0, 55.0, 55.0, 11.0, 11.0, 14.0, 14.0, 11.0, 10.0]
+
+
+def ctnb_den(path_master):
+    """Bang TYPE -> (TK den, TK No) tu sheet co cot TYPE trong MaThongKe (neu co), khong co thi dung CTNB_DEN."""
+    den = dict(CTNB_DEN)
+    try:
+        for ten, df in pd.read_excel(path_master, sheet_name=None, dtype=str).items():
+            if "TYPE" in df.columns and len(df.columns) >= 3:
+                for ty, stk, tk in df.iloc[:, :3].dropna().itertuples(index=False):
+                    den[str(ty).strip().upper()] = (str(stk).strip(), str(tk).strip())
+    except Exception:
+        pass
+    return den
+
+
+def loai_ctnb(nd, ghi):
+    """Dong CTNB rut ra: 'CHUYEN TIEN NOI BO POS00x - MB...' -> MBBANK, '- MAR' -> MARKETING; cot Ghi chu ACB uu tien."""
+    g = str(ghi or "").upper()
+    for k in ("MARKETING", "MBBANK"):
+        if k in g:
+            return k
+    m = re.search(r"NOI BO.*?-\s*(MB|MAR)", str(nd).upper())
+    return {"MB": "MBBANK", "MAR": "MARKETING"}.get(m.group(1)) if m else None
+
+
+def so_ctnb_misa(thu_muc):
+    """CTNB/yymm/NN (chuyen ACB -> MB / Marketing) da co tren So tien gui NH: {(ngay, tien)} va so lon nhat theo yymm."""
+    import glob
+    from openpyxl import load_workbook
+    fs = sorted(glob.glob(os.path.join(thu_muc, "So_tien_gui_ngan_hang*.xlsx")), key=os.path.getmtime)
+    da, so_max = set(), {}
+    if fs:
+        for r in load_workbook(fs[-1], read_only=True, data_only=True).worksheets[0].iter_rows(min_row=5, values_only=True):
+            m = re.match(r"CTNB/(\d{4})/(\d+)$", r[2]) if isinstance(r[2], str) else None
+            if m and isinstance(r[0], datetime):
+                da.add((pd.Timestamp(r[0]).normalize(), round(float(r[6] or r[5] or 0))))
+                so_max[m.group(1)] = max(so_max.get(m.group(1), 0), int(m.group(2)))
+    return da, so_max
 
 
 def smp_theo_ngay_ban(s, M):
@@ -224,13 +273,13 @@ def main():
 
     so_cli = {}
     if opt("--so"):
-        ten = {"ACB": "NTTK_ACB", "PC": "PC", "PT": "PT", "SMP": "NTTK_SMP", "CTNB": "CTNB_SMP"}
+        ten = {"ACB": "NTTK_ACB", "PC": "PC", "PT": "PT", "SMP": "NTTK_SMP", "CTNB": "CTNB_SMP", "MB": "CTNB_MB"}
         try:
             for cap in opt("--so").split(","):
                 k, v = cap.split("=")
                 so_cli[ten[k.strip().upper()]] = int(v)
         except (ValueError, KeyError):
-            sys.exit("--so phải có dạng ACB=9,PC=9,PT=11,SMP=10,CTNB=8")
+            sys.exit("--so phải có dạng ACB=9,PC=9,PT=11,SMP=10,CTNB=8,MB=1")
     vi_tri = [x for i, x in enumerate(args) if not x.startswith("--") and (i == 0 or not args[i - 1].startswith("--"))]
     thu_muc = os.path.abspath(vi_tri[0] if vi_tri else os.path.dirname(os.path.abspath(__file__)))
 
@@ -519,8 +568,59 @@ def main():
     out.append(os.path.join(thu_muc, f"IMPORT_DTTM_{tu:%d}-{den:%d%m%Y}.xlsx"))
     luu(wb, out[-1])
 
+    # ---- 4. CTNB MB: ACB (TK POS) chuyen noi bo sang MBBank / Marketing - 1 dong sao ke = 1 phieu, ngay hieu luc
+    den_tk = ctnb_den(f["MaThongKe"])
+    stk_pos = {str(v): p for p, v in M["STK"].items()}
+    da_mb, so_mb_max = so_ctnb_misa(thu_muc)
+    mb = a[(a["Out"] > 0) & (a["HT"] == "CTNB") & a["HL"].between(tu, den)].copy()
+    mb["_p"] = mb["STK"].map(stk_pos).fillna("P99").str[1:].astype(int)
+    mb = mb.sort_values(["HL", "_p", "GD"])          # moi dong sao ke 1 phieu -> khong can cho ngay du
+    rows_mb, mb_ok = [], []
+    for _, r in mb.iterrows():
+        ty = loai_ctnb(r["ND"], r["Ghi chú"])
+        p = stk_pos.get(r["STK"])
+        if ty not in den_tk or p is None:
+            bo_qua.append(("CTNB MB", r["HL"], r["Out"], f"Không rõ chuyển đi đâu / TK {r['STK']}: {r['ND'][:60]} "
+                                                         "→ ghi MBBANK / MARKETING vào cột Ghi chú ACB"))
+        elif (r["HL"], round(r["Out"])) in da_mb:
+            bo_qua.append(("CTNB MB", r["HL"], r["Out"], f"{p} → {ty}: đã có phiếu CTNB trên MISA → không tạo lại"))
+        else:
+            mb_ok.append((r, ty, p))
+    if mb_ok:
+        yymm0 = f"{mb_ok[0][0]['HL']:%y%m}"
+        goi_y = so_mb_max.get(yymm0, 0) + 1
+        if "CTNB_MB" in so_cli:
+            s0 = so_cli["CTNB_MB"]
+        elif hoi:
+            x = input(f"  CTNB MB   ({len(mb_ok)} phiếu, mỗi dòng sao kê 1 số) — gợi ý {goi_y}: ").strip()
+            s0 = int(x) if x.isdigit() and int(x) > 0 else goi_y
+        else:
+            s0 = goi_y
+        so_mb, n_thang = {}, {}
+        for i, (r, ty, p) in enumerate(mb_ok):
+            yymm = f"{r['HL']:%y%m}"
+            n_thang[yymm] = n_thang.get(yymm, (s0 if yymm == yymm0 else so_mb_max.get(yymm, 0) + 1) - 1) + 1
+            m, hl = M.loc[p], r["HL"]
+            stk_den, tk_no = den_tk[ty]
+            ly = f"Chuyển tiền nội bộ từ ACB ( {m['DV']}- {r['STK']}) sang {ty})"
+            so_ct = f"CTNB/{yymm}/{n_thang[yymm]:02d}"
+            so_mb[r.name] = so_ct
+            rows_mb.append([(hl, DMY), (hl, DMY), (so_ct, "@"), (m["TKCK"], "@"), (int(r["Out"]), "#,##0"), (ly, None),
+                            (ly, None), ("HOS_KT", "@"), (m["KMNOP"], "@"), (r["STK"], "@"), (stk_den, "@"),
+                            (tk_no, "@"), (m["DV"], "@")])
+        for d in sorted({r["HL"] for r, _, _ in mb_ok}):
+            g = [(r, ty) for r, ty, _ in mb_ok if r["HL"] == d]
+            tong = sum(r["Out"] for r, _ in g)
+            ghi = "; ".join(f"{ty}: {ds.vnd(sum(r['Out'] for r, t_ in g if t_ == ty))}" for ty in sorted({t_ for _, t_ in g}))
+            kt.append(("CTNB MB", d, len(g), int(tong), "Sao kê ACB, tiền rút ra Hình thức = CTNB", int(tong), None,
+                       f"số {so_mb[g[0][0].name]}–{so_mb[g[-1][0].name][-2:]}; {ghi}"))
+        wb = Workbook()
+        sheet_import(wb, "CTNB", H_MB, W_MB, rows_mb, 5, label="CTNB: MB", label_col=1, first=True)
+        out.append(os.path.join(thu_muc, f"IMPORT_CTNB_MB_{tu:%d}-{den:%d%m%Y}.xlsx"))
+        luu(wb, out[-1])
+
     # ---- kiem tra
-    thu_tu = ["NTTK ACB", "Lãi ACB", "PCTM", "PTTM", "NTTK SMP", "CTNB SMP", "11213 cuối kỳ"]
+    thu_tu = ["NTTK ACB", "Lãi ACB", "PCTM", "PTTM", "NTTK SMP", "CTNB SMP", "CTNB MB", "11213 cuối kỳ"]
     kt.sort(key=lambda r: (thu_tu.index(r[0]), r[1]))
     out.append(os.path.join(thu_muc, f"KiemTra_Import_{tu:%d}-{den:%d%m%Y}.xlsx"))
     bang_kiem_tra(out[-1], kt, bo_qua, misa_vs_acb(thu_muc, a, M))
