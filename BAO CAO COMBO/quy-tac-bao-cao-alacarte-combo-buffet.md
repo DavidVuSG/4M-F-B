@@ -16,18 +16,18 @@ Script: `bao_cao_combo_buffet.py` (+ `chay_bao_cao_combo_buffet.bat`). Đặt ch
 - Khác file T10 cũ: SL dòng cha trước đây = tổng SL xuất theo THCP (gồm cả món con); nay = SL bán thực tế trên SoBH.
 
 ## Sheet MonDiKem_0d
-- Món **0đ** trên SoVT (phiếu xuất dạng `.1`) **không có trong sheet Report Combo Buffet**. Report giữ nguyên.
-- Món có đơn giá đã nằm trong sheet Alacarte nên không đưa vào đây.
-- Bố cục y như Report: mỗi POS có 2 cột (Số lượng bán, Giá trị), dòng cha tô vàng, cuối nhóm có "Tổng cộng món ăn".
-  - **I.** Món 0đ đi kèm Alacarte, THCP là chính nó: lẩu đi kèm LẨU / NGƯỜI, gạo, hấp hương... Chỉ có số lượng.
-  - **II.** Món 0đ có THCP là chính nó nằm trong đơn Combo/Buffet. Dòng nhóm là combo của đơn; giá trị combo xem ở Report.
-    - Đơn được tìm theo số chứng từ SoBH ghi trong Diễn giải SoVT (`... của chứng từ P1029417`). Không có thì theo phiếu xuất gốc `PXK...`.
-    - Đơn có `311200206 LẨU / NGƯỜI` thì nồi lẩu 0đ tính cho mục I.
-  - **III.** Mã khuyến mãi / quà tặng **có giá** trên SoBH, kèm món tặng 0đ ở phiếu `.1`. Xử lý giống combo:
-    - Dòng cha là mã KM (vd 999901385 BÒ TƯƠI CAM LỘ - Phiếu quà tặng), lấy SL bán và Giá trị từ SoBH.
-    - Dòng con là món tặng (vd 310101619 NẠC CỔ BÒ SỐT MẬT DỪA NƯỚC), lấy SL từ SoVT.
-- Mã combo/buffet tự xuất 0đ (vé tặng) chỉ được đếm ở KiemTra.
-- Cấu hình ở đầu file: `LOAI_MON_CHINH`, `DI_KEM_ALACARTE`.
+- Món **0đ** trên SoVT (phiếu xuất `.1`) **không có trong Report Combo Buffet**. Món có đơn giá đã nằm ở sheet Alacarte nên không đưa vào.
+- Bố cục y như Report: mỗi POS có 2 cột Số lượng bán + Giá trị, dòng cha tô vàng, cuối nhóm có "Tổng cộng món ăn".
+  - **I. Món 0đ đi kèm Alacarte:** THCP là chính nó, đơn không có combo. Gồm lẩu đi kèm LẨU / NGƯỜI, gạo, hấp hương... Chỉ có số lượng.
+  - **II. Mã khuyến mãi / quà tặng có giá + món tặng 0đ:** xử lý giống combo.
+    - Dòng cha là mã KM trên SoBH, lấy SL và Giá trị (vd 999901385 BÒ TƯƠI CAM LỘ - Phiếu quà tặng).
+    - Dòng con là món tặng ở phiếu `.1` (vd 310101619 NẠC CỔ BÒ SỐT MẬT DỪA NƯỚC).
+
+## Món 0đ THCP là chính nó nhưng xuất trong đơn combo
+- Ví dụ: đơn COMBO HẢI VỊ, các món khác có THCP = COMBO HẢI VỊ, riêng HẤP HƯƠNG lại ghi THCP = HẤP HƯƠNG.
+- Đơn được tìm theo số chứng từ SoBH ghi trong Diễn giải SoVT (`... của chứng từ P1029417`). Đơn có `LẨU / NGƯỜI` thì nồi lẩu 0đ thuộc mục I.
+- Mặc định: không đưa vào báo cáo, chỉ đếm ở KiemTra. Report giữ y bản cũ.
+- Chạy `python bao_cao_combo_buffet.py --gop-mon-0d` để gộp các món này vào Report, dưới combo của đơn (ô vàng, có ghi chú). File ra có đuôi `_GopMon0d`.
 
 ## Sheet KiemTra
 - Đối chiếu tổng doanh số SoBH vs Alacarte.

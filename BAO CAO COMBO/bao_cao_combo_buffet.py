@@ -24,15 +24,21 @@ import pandas as pd
 from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.comments import Comment
 
 # ---------------- cấu hình ----------------
 MTK_CHA = {"BUFFET", "COMBO"}                       # Mã thống kê SoBH coi là mã cha
 TU_KHOA_CHA = ["COMBO", "BUFFET", "VÉ", "SET"]      # tên THCP chứa -> mã cha
 POS_MAC_DINH = [f"POS{i:03d}" for i in range(1, 10)]
-# --- Sheet riêng "Mon0d_Rieng" (món 0đ KHÔNG nằm trong báo cáo Combo/Buffet) ---
+# --- Sheet riêng "MonDiKem_0d" (món 0đ KHÔNG nằm trong báo cáo Combo/Buffet) ---
 MAU_CT_BH = r"\bP\d{6,}\b"                          # số chứng từ SoBH trong Diễn giải SoVT ("... của chứng từ P1029417")
 LOAI_MON_CHINH = {"THCP", "THCP_A"}                # Loại THCP của combo/buffet món chính (khác: Vé Buffet, Panna)
 DI_KEM_ALACARTE = {"311200206": "LẨU"}              # đơn có bán LẨU / NGƯỜI -> món 0đ tên bắt đầu "LẨU" là của Alacarte
+# Món 0đ THCP là chính nó nhưng xuất trong đơn combo (vd HẤP HƯƠNG trong đơn COMBO HẢI VỊ):
+#   False: không đưa vào báo cáo, chỉ đếm ở KiemTra (Report giữ y bản cũ)
+#   True : gộp vào Report dưới combo của đơn, ô vàng + ghi chú; file ra thêm đuôi _GopMon0d
+#   Chạy:  python bao_cao_combo_buffet.py --gop-mon-0d
+GOP_MON_0D_VAO_REPORT = False
 
 
 def engine():
@@ -93,7 +99,8 @@ def tim_file(mau, loai_tru=()):
 def main():
     t0 = time.time()
     here = os.path.dirname(os.path.abspath(__file__))
-    a = sys.argv[1:]
+    a = [x for x in sys.argv[1:] if not x.startswith("--")]
+    gop = GOP_MON_0D_VAO_REPORT or "--gop-mon-0d" in sys.argv[1:]
     f_bh = a[0] if len(a) > 0 else tim_file(os.path.join(here, "*SoBH*.xlsx"))
     f_vt = a[1] if len(a) > 1 else tim_file(os.path.join(here, "*SoVT*.xlsx"))
     f_dm = a[2] if len(a) > 2 else tim_file(os.path.join(here, "*DanhMuc*.xlsx"))
@@ -263,6 +270,13 @@ def main():
     z = ngoai
     ten_vt = ten_vt.combine_first(vt_all.groupby("Mã hàng")["Tên hàng"].agg(lambda s: s.mode().iat[0]))
 
+    kem_sl = pd.Series(dtype=float)
+    if gop:                                           # gộp mục II (0đ THCP chính nó trong đơn combo) vào Report
+        them = z[z["MUC"] == "II"].assign(Master=lambda d: d["NHOM"])
+        kem_sl = them.groupby(["Master", "Mã hàng"])["SL"].sum()
+        con_pv = (pd.concat([con, them]).pivot_table(index=["Master", "Mã hàng"], columns="POS", values="SL",
+                                                     aggfunc="sum", fill_value=0))
+
     # ---------- Ghi Excel ----------
     wb = Workbook()
     ws = wb.active
@@ -273,6 +287,7 @@ def main():
     fill_cha = PatternFill("solid", fgColor="FFF2CC")
     fill_tong = PatternFill("solid", fgColor="DDEBF7")
     fill_hdr = PatternFill("solid", fgColor="D9D9D9")
+    fill_kem = PatternFill("solid", fgColor="FFFF99")    # dòng con có món 0đ gộp theo đơn (--gop-mon-0d)
     numf = "#,##0;-#,##0;"
 
     nP = len(POS)
@@ -330,6 +345,12 @@ def main():
                 ghi_tong_dong(r)
                 for c in range(1, cTGT + 1):
                     ws.cell(r, c).border = bd
+                kem = float(kem_sl.get((m, code), 0))
+                if kem:
+                    for c in (1, 2):
+                        ws.cell(r, c).fill = fill_kem
+                    ws.cell(r, 2).comment = Comment(
+                        f"Trong đó {kem:,.0f} là món 0đ THCP là chính nó, xuất trong đơn của combo này", "BaoCao")
                 r += 1
         else:
             canh_bao_nhom.append((m, ten_nhom(m), "Có bán nhưng không có món con 0đ nào trên SoVT"))
@@ -423,9 +444,9 @@ def main():
 
     tieu_de = {"I": "I. MÓN 0Đ ĐI KÈM ALACARTE (THCP là chính nó: lẩu đi kèm LẨU / NGƯỜI, gạo, hấp hương...)",
                "II": "II. MÓN 0Đ THCP LÀ CHÍNH NÓ TRONG ĐƠN COMBO / BUFFET (giá trị combo xem sheet Report)",
-               "III": "III. MÃ KHUYẾN MÃI / QUÀ TẶNG CÓ GIÁ + MÓN TẶNG 0Đ (phiếu xuất .1)"}
+               "III": "II. MÃ KHUYẾN MÃI / QUÀ TẶNG CÓ GIÁ + MÓN TẶNG 0Đ (phiếu xuất .1)"}
     r0 = 4
-    for muc in ("I", "II", "III"):
+    for muc in ("I", "III"):                          # mục II (0đ trong đơn combo) không đưa vào sheet này
         w0.cell(r0, 1, tieu_de[muc]); to_dong(r0, fill_muc, True); r0 += 1
         if muc not in piv.index.get_level_values(0):
             w0.cell(r0, 1, "(không có)"); r0 += 2
@@ -457,6 +478,7 @@ def main():
                 r0 += 1
         tong_muc[muc] = float(z0.loc[z0["MUC"] == muc, "SL"].sum())
         r0 += 1
+    tong_muc["II"] = float(z0.loc[z0["MUC"] == "II", "SL"].sum())
     for row in w0.iter_rows(min_row=4, max_row=r0, min_col=3, max_col=cTGT):
         for x in row:
             x.number_format = numf
@@ -479,9 +501,10 @@ def main():
              ("Tổng doanh số Alacarte (đơn giá > 0)", tong_ala, "", "Lệch = dòng đơn giá 0" if abs(tong_bh - tong_ala) > 0.5 else "Khớp"),
              ("Tổng giá trị dòng cha Combo/Buffet", tong_cha_gt, "", ""),
              ("Tổng SL món con Combo/Buffet (SoVT)", tong_con_sl, "", ""),
-             ("Mục I. Món 0đ đi kèm Alacarte", tong_muc.get("I", 0.0), "", "sheet MonDiKem_0d"),
-             ("Mục II. Món 0đ THCP chính nó trong đơn Combo/Buffet", tong_muc.get("II", 0.0), "", "sheet MonDiKem_0d"),
-             ("Mục III. Món tặng 0đ của mã KM / quà tặng", tong_muc.get("III", 0.0), "", "sheet MonDiKem_0d"),
+             ("MonDiKem_0d - I. Món 0đ đi kèm Alacarte", tong_muc.get("I", 0.0), "", "sheet MonDiKem_0d"),
+             ("MonDiKem_0d - II. Món tặng 0đ của mã KM / quà tặng", tong_muc.get("III", 0.0), "", "sheet MonDiKem_0d"),
+             ("Món 0đ THCP chính nó trong đơn Combo/Buffet (vd HẤP HƯƠNG)", tong_muc.get("II", 0.0), "",
+              "đã gộp vào Report (ô vàng)" if gop else "không đưa vào báo cáo; chạy --gop-mon-0d để gộp vào Report"),
              ("Mã combo/buffet tự xuất 0đ (vé tặng, không tính món)", float(z.loc[z["MUC"] == "IV", "SL"].sum()), "", ""),
              ("Tổng SL dòng 0đ trên SoVT", tong_0, "",
               "Khớp = món con Report + MonDiKem_0d + mã tự xuất 0đ" if abs(tong_0 - doi_chieu_0) < 0.5
@@ -519,7 +542,7 @@ def main():
     for col, w in zip("ABCD", [55, 50, 22, 60]):
         wk.column_dimensions[col].width = w
 
-    out = os.path.join(os.path.dirname(os.path.abspath(f_bh)), f"BaoCao_Alacarte_ComboBuffet_T{nhan_thang}.xlsx")
+    out = os.path.join(os.path.dirname(os.path.abspath(f_bh)), f"BaoCao_Alacarte_ComboBuffet_T{nhan_thang}{'_GopMon0d' if gop else ''}.xlsx")
     try:
         from openpyxl.workbook.properties import CalcProperties
         wb.calculation = CalcProperties(fullCalcOnLoad=True)
@@ -529,7 +552,8 @@ def main():
     print(f"Tháng   : {nhan_thang}")
     print(f"Alacarte: {n} dòng, doanh số {tong_ala:,.0f} (SoBH {tong_bh:,.0f})")
     print(f"Combo/Buffet: {len(thu_tu)} nhóm, giá trị dòng cha {tong_cha_gt:,.0f}")
-    print("Món 0đ đi kèm (sheet MonDiKem_0d): " + " | ".join(f"{k}: {v:,.0f}" for k, v in tong_muc.items()))
+    print(f"MonDiKem_0d: I. đi kèm Alacarte {tong_muc['I']:,.0f} | II. món tặng KM {tong_muc['III']:,.0f} | "
+          f"0đ trong đơn combo {tong_muc['II']:,.0f} ({'gộp vào Report' if gop else 'không đưa vào'})")
     print(f"Mã cha mới chưa khai DanhMuc: {len(moi)} | Nhóm cần xem: {len(canh_bao_nhom)}")
     print(f"Xong -> {out}  ({time.time() - t0:.0f}s)")
 
