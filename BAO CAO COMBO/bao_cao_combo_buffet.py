@@ -133,7 +133,7 @@ def main():
         vt = vt[vt["Loại chứng từ"].astype(str).str.contains("Xuất kho bán hàng", na=False)]
     vt["THCP"] = vt["Mã đối tượng THCP"].map(ma)
     vt["POS"] = vt["Mã đơn vị"].astype(str).str.strip()
-    vt_all = vt[vt["SL"] != 0].copy()                 # toàn bộ dòng xuất kho bán hàng (đối chiếu sheet SoVT_NgoaiReport)
+    vt_all = vt[vt["SL"] != 0].copy()                 # toàn bộ dòng xuất kho bán hàng
     vt_all["DGB"] = (pd.to_numeric(vt_all["Đơn giá bán"], errors="coerce").fillna(0)
                      if "Đơn giá bán" in vt_all.columns else 0)
     vt_all["CT_goc"] = vt_all["Số chứng từ"].astype(str).str.strip().str.replace(r"\.\d+$", "", regex=True)
@@ -198,13 +198,12 @@ def main():
 
     thu_tu = sorted(groups, key=lambda m: khoa_vn(ten_nhom(m)))
 
-    # ---------- Mã trên SoVT KHÔNG đưa vào Report Combo Buffet -> sheet riêng SoVT_NgoaiReport ----------
+    # ---------- Món 0đ trên SoVT KHÔNG có trong Report Combo Buffet -> sheet riêng MonDiKem_0d ----------
     #   I  : 0đ, THCP là chính nó, đơn không có combo/buffet món chính -> đi kèm Alacarte (lẩu, gạo, hấp hương...)
     #   II : 0đ, THCP là chính nó, đơn có combo/buffet món chính       -> ghi theo combo của đơn (chỉ để xem)
-    #   III: 0đ, THCP phiếu quà tặng / KM / hàng tặng                  -> ghi theo THCP
-    #   IV : chính mã combo/buffet xuất 0đ (vé buffet tặng...)
-    #   V  : món có giá bán (Alacarte - doanh số đã có ở sheet Alacarte)
-    #   VI : dòng không có Mã đối tượng THCP (khăn lạnh...)
+    #   III: 0đ, THCP là mã KM / quà tặng có giá trên SoBH             -> giống combo (mã KM = dòng cha)
+    #   IV : chính mã combo/buffet xuất 0đ (vé buffet tặng...)         -> chỉ đếm ở KiemTra
+    #   V, VI: món có giá / không có THCP -> đã có ở sheet Alacarte, không đưa vào
     trong_combo = vt_all["THCP"].isin(cha) & (vt_all["Mã hàng"] != vt_all["THCP"])
     ngoai = vt_all[~trong_combo].copy()
     ngoai["MUC"] = ""
@@ -373,86 +372,104 @@ def main():
     wa.auto_filter.ref = f"A3:G{n + 3}"
     wa.freeze_panes = "A4"
 
-    # Món 0đ riêng: bố cục giống Report Combo Buffet, mỗi POS một cột số lượng
-    w0 = wb.create_sheet("SoVT_NgoaiReport")
-    w0.cell(1, 1, "MÃ TRÊN SoVT KHÔNG ĐƯA VÀO REPORT COMBO BUFFET").font = Font(bold=True, size=14)
-    w0.cell(1, 4, f"Tháng {nhan_thang.replace('.', '/')}").font = b
-    cT = 3 + nP
-    for c, h in enumerate(["Mã hàng", "Tên hàng"] + POS + ["Tổng SL"], 1):
-        x = w0.cell(2, c, h); x.font = b; x.fill = fill_hdr; x.border = bd
-        x.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    piv = z.pivot_table(index=["MUC", "NHOM", "Mã hàng"], columns="POS", values="SL", aggfunc="sum", fill_value=0)
+    # Sheet MonDiKem_0d: món 0đ trên SoVT không có trong Report Combo Buffet.
+    # Bố cục y như Report: mỗi POS 2 cột (Số lượng bán, Giá trị), dòng cha tô vàng, "Tổng cộng món ăn".
+    #   I  : món 0đ đi kèm đơn Alacarte (THCP là chính nó)            -> chỉ số lượng
+    #   II : món 0đ THCP là chính nó nằm trong đơn Combo/Buffet       -> dòng nhóm = combo của đơn (giá trị xem Report)
+    #   III: mã KM/quà tặng có giá (SoBH) + món tặng 0đ ở phiếu .1     -> giống combo: dòng cha SL + Giá trị từ SoBH
+    w0 = wb.create_sheet("MonDiKem_0d")
+    w0.cell(1, 1, "MÓN 0Đ ĐI KÈM (không có trong Report Combo Buffet)").font = Font(bold=True, size=14)
+    w0.cell(1, 3, f"Tháng {nhan_thang.replace('.', '/')}").font = b
+    w0.cell(2, 1, "Mã hàng"); w0.cell(2, 2, "Tên hàng")
+    w0.merge_cells(start_row=2, start_column=1, end_row=3, end_column=1)
+    w0.merge_cells(start_row=2, start_column=2, end_row=3, end_column=2)
+    for i, p in enumerate(POS):
+        c = 3 + 2 * i
+        w0.cell(2, c, p)
+        w0.merge_cells(start_row=2, start_column=c, end_row=2, end_column=c + 1)
+        w0.cell(3, c, "Số lượng bán"); w0.cell(3, c + 1, "Giá trị")
+    w0.cell(2, cTSL, "Tổng SL"); w0.cell(2, cTGT, "Tổng Giá trị")
+    w0.merge_cells(start_row=2, start_column=cTSL, end_row=3, end_column=cTSL)
+    w0.merge_cells(start_row=2, start_column=cTGT, end_row=3, end_column=cTGT)
+    for rr in (2, 3):
+        for c in range(1, cTGT + 1):
+            x = w0.cell(rr, c); x.font = b; x.fill = fill_hdr; x.border = bd
+            x.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    z0 = z[z["MUC"].isin(["I", "II", "III"])]
+    piv = z0.pivot_table(index=["MUC", "NHOM", "Mã hàng"], columns="POS", values="SL", aggfunc="sum", fill_value=0)
+    km_ban = (bh_ban[bh_ban["Mã hàng"].isin(set(z0.loc[z0["MUC"] == "III", "NHOM"]))]
+              .pivot_table(index="Mã hàng", columns="POS", values=["Số lượng bán", "Doanh số bán"],
+                           aggfunc="sum", fill_value=0))
     fill_muc = PatternFill("solid", fgColor="BDD7EE")
-    r0 = 3
     tong_muc = {}
 
-    def dong_so(r, vals):
-        for i, p in enumerate(POS):
-            v = vals.get(p, 0)
-            if v:
-                w0.cell(r, 3 + i, float(v)).number_format = numf
-        w0.cell(r, cT, f"=SUM({get_column_letter(3)}{r}:{get_column_letter(cT - 1)}{r})").number_format = numf
-        for c in range(1, cT + 1):
-            w0.cell(r, c).border = bd
+    def tong_ngang(rr):
+        w0.cell(rr, cTSL, "=" + "+".join(f"{get_column_letter(3 + 2 * i)}{rr}" for i in range(nP)))
+        w0.cell(rr, cTGT, "=" + "+".join(f"{get_column_letter(4 + 2 * i)}{rr}" for i in range(nP)))
 
-    def dong_tong(r, nhan, tu, den, fill):
-        w0.cell(r, 1, nhan)
-        for c in range(3, cT + 1):
+    def to_dong(rr, fill=None, dam=False):
+        for c in range(1, cTGT + 1):
+            x = w0.cell(rr, c); x.border = bd
+            if fill: x.fill = fill
+            if dam: x.font = b
+
+    def dong_tong(rr, nhan, tu, den, fill):
+        w0.cell(rr, 1, nhan)
+        for c in range(3, cTGT + 1):
             L = get_column_letter(c)
-            w0.cell(r, c, f"=SUM({L}{tu}:{L}{den})" if den >= tu else 0).number_format = numf
-        for c in range(1, cT + 1):
-            w0.cell(r, c).fill = fill; w0.cell(r, c).font = b; w0.cell(r, c).border = bd
+            w0.cell(rr, c, f"=SUM({L}{tu}:{L}{den})" if den >= tu else 0)
+        to_dong(rr, fill, True)
 
     tieu_de = {"I": "I. MÓN 0Đ ĐI KÈM ALACARTE (THCP là chính nó: lẩu đi kèm LẨU / NGƯỜI, gạo, hấp hương...)",
-               "II": "II. MÓN 0Đ THCP LÀ CHÍNH NÓ TRONG ĐƠN COMBO / BUFFET (theo combo của đơn)",
-               "III": "III. HÀNG TẶNG / KM 0Đ (THCP phiếu quà tặng, KM, hàng tặng)",
-               "IV": "IV. MÃ COMBO / BUFFET TỰ XUẤT 0Đ (vé buffet tặng...)",
-               "V": "V. MÓN CÓ GIÁ BÁN - ALACARTE (số lượng xuất kho; doanh số xem sheet Alacarte)",
-               "VI": "VI. DÒNG KHÔNG CÓ MÃ ĐỐI TƯỢNG THCP (khăn lạnh...)"}
-    for muc in ("I", "II", "III", "IV", "V", "VI"):
-        w0.cell(r0, 1, tieu_de[muc])
-        for c in range(1, cT + 1):
-            w0.cell(r0, c).fill = fill_muc; w0.cell(r0, c).font = b
-        r0 += 1
+               "II": "II. MÓN 0Đ THCP LÀ CHÍNH NÓ TRONG ĐƠN COMBO / BUFFET (giá trị combo xem sheet Report)",
+               "III": "III. MÃ KHUYẾN MÃI / QUÀ TẶNG CÓ GIÁ + MÓN TẶNG 0Đ (phiếu xuất .1)"}
+    r0 = 4
+    for muc in ("I", "II", "III"):
+        w0.cell(r0, 1, tieu_de[muc]); to_dong(r0, fill_muc, True); r0 += 1
         if muc not in piv.index.get_level_values(0):
             w0.cell(r0, 1, "(không có)"); r0 += 2
             continue
         sub = piv.loc[muc]
         nhom_list = sorted(sub.index.get_level_values(0).unique(),
                            key=lambda g: khoa_vn(ten(g, ten_bh.get(g, "") or ten_thcp.get(g, ""))) if g else "")
-        dau_muc = r0
-        dong_nhom = []
         for g in nhom_list:
-            if g:
+            if g:                                     # dòng cha: combo của đơn (II) / mã KM có giá (III)
                 w0.cell(r0, 1, g); w0.cell(r0, 2, ten(g, ten_bh.get(g, "") or ten_thcp.get(g, "")))
-                for c in range(1, cT + 1):
-                    w0.cell(r0, c).fill = fill_cha; w0.cell(r0, c).font = b; w0.cell(r0, c).border = bd
-                r0 += 1
+                if muc == "III" and g in km_ban.index:
+                    for i, p in enumerate(POS):
+                        sl = km_ban.loc[g, ("Số lượng bán", p)] if ("Số lượng bán", p) in km_ban.columns else 0
+                        gt = km_ban.loc[g, ("Doanh số bán", p)] if ("Doanh số bán", p) in km_ban.columns else 0
+                        if sl: w0.cell(r0, 3 + 2 * i, float(sl))
+                        if gt: w0.cell(r0, 4 + 2 * i, float(gt))
+                    tong_ngang(r0)
+                to_dong(r0, fill_cha, True); r0 += 1
             tu = r0
             for code in sorted(sub.loc[g].index):
                 w0.cell(r0, 1, code); w0.cell(r0, 2, ten(code, ten_vt.get(code, "")))
-                dong_so(r0, sub.loc[(g, code)].to_dict())
-                r0 += 1
+                v = sub.loc[(g, code)]
+                for i, p in enumerate(POS):
+                    if p in v.index and v[p]:
+                        w0.cell(r0, 3 + 2 * i, float(v[p]))
+                tong_ngang(r0); to_dong(r0); r0 += 1
+            dong_tong(r0, "Tổng cộng món ăn", tu, r0 - 1, fill_tong); r0 += 1
             if g:
-                dong_tong(r0, "Tổng nhóm", tu, r0 - 1, fill_tong); dong_nhom.append(r0); r0 += 1
-        if dong_nhom:                                 # tổng mục = cộng các dòng "Tổng nhóm"
-            w0.cell(r0, 1, f"Tổng mục {muc}")
-            for c in range(3, cT + 1):
-                L = get_column_letter(c)
-                w0.cell(r0, c, "=" + "+".join(f"{L}{x}" for x in dong_nhom)).number_format = numf
-            for c in range(1, cT + 1):
-                w0.cell(r0, c).fill = fill_muc; w0.cell(r0, c).font = b; w0.cell(r0, c).border = bd
-        else:
-            dong_tong(r0, f"Tổng mục {muc}", dau_muc, r0 - 1, fill_muc)
-        tong_muc[muc] = float(z.loc[z["MUC"] == muc, "SL"].sum())
-        r0 += 2
+                r0 += 1
+        tong_muc[muc] = float(z0.loc[z0["MUC"] == muc, "SL"].sum())
+        r0 += 1
+    for row in w0.iter_rows(min_row=4, max_row=r0, min_col=3, max_col=cTGT):
+        for x in row:
+            x.number_format = numf
     w0.column_dimensions["A"].width = 14
     w0.column_dimensions["B"].width = 50
-    for c in range(3, cT + 1):
-        w0.column_dimensions[get_column_letter(c)].width = 10
-    w0.freeze_panes = "C3"
+    for c in range(3, cTGT + 1):
+        w0.column_dimensions[get_column_letter(c)].width = 12 if c % 2 else 14
+    w0.freeze_panes = "C4"
 
     # KiemTra
+    tong_0 = float(vt.loc[vt["DGB"] == 0, "SL"].sum())
+    doi_chieu_0 = (float(con.loc[con["DGB"] == 0, "SL"].sum()) + sum(tong_muc.values())
+                   + float(z.loc[z["MUC"] == "IV", "SL"].sum()))
     wk = wb.create_sheet("KiemTra")
     rows = []
     tong_bh = bh["Doanh số bán"].sum()
@@ -462,15 +479,13 @@ def main():
              ("Tổng doanh số Alacarte (đơn giá > 0)", tong_ala, "", "Lệch = dòng đơn giá 0" if abs(tong_bh - tong_ala) > 0.5 else "Khớp"),
              ("Tổng giá trị dòng cha Combo/Buffet", tong_cha_gt, "", ""),
              ("Tổng SL món con Combo/Buffet (SoVT)", tong_con_sl, "", ""),
-             ("Mục I. Món 0đ đi kèm Alacarte", tong_muc.get("I", 0.0), "", "sheet SoVT_NgoaiReport"),
-             ("Mục II. Món 0đ THCP chính nó trong đơn Combo/Buffet", tong_muc.get("II", 0.0), "", "sheet SoVT_NgoaiReport"),
-             ("Mục III. Hàng tặng / KM 0đ", tong_muc.get("III", 0.0), "", "sheet SoVT_NgoaiReport"),
-             ("Mục IV. Mã combo/buffet tự xuất 0đ", tong_muc.get("IV", 0.0), "", "sheet SoVT_NgoaiReport"),
-             ("Mục V. Món có giá bán (Alacarte)", tong_muc.get("V", 0.0), "", "sheet SoVT_NgoaiReport"),
-             ("Mục VI. Dòng không có THCP", tong_muc.get("VI", 0.0), "", "sheet SoVT_NgoaiReport"),
-             ("Tổng SL xuất kho bán hàng trên SoVT", float(vt_all["SL"].sum()), "",
-              "Khớp = Report + SoVT_NgoaiReport" if abs(vt_all["SL"].sum() - tong_con_sl - sum(tong_muc.values())) < 0.5
-              else f"LỆCH {vt_all['SL'].sum() - tong_con_sl - sum(tong_muc.values()):,.0f}"),
+             ("Mục I. Món 0đ đi kèm Alacarte", tong_muc.get("I", 0.0), "", "sheet MonDiKem_0d"),
+             ("Mục II. Món 0đ THCP chính nó trong đơn Combo/Buffet", tong_muc.get("II", 0.0), "", "sheet MonDiKem_0d"),
+             ("Mục III. Món tặng 0đ của mã KM / quà tặng", tong_muc.get("III", 0.0), "", "sheet MonDiKem_0d"),
+             ("Mã combo/buffet tự xuất 0đ (vé tặng, không tính món)", float(z.loc[z["MUC"] == "IV", "SL"].sum()), "", ""),
+             ("Tổng SL dòng 0đ trên SoVT", tong_0, "",
+              "Khớp = món con Report + MonDiKem_0d + mã tự xuất 0đ" if abs(tong_0 - doi_chieu_0) < 0.5
+              else f"LỆCH {tong_0 - doi_chieu_0:,.0f}"),
              ("", "", "", "")]
     moi = sorted(c for c in cha if c not in loai and (c in head.index or c in set(con["THCP"])))
     rows.append(("MÃ CHA CHƯA CÓ 'Loại THCP' TRONG DanhMuc (đang tự làm Master riêng)", "", "", ""))
@@ -490,7 +505,7 @@ def main():
     rows.append(("", "", "", ""))
     bo = vt[~vt["THCP"].isin(cha) & (vt["Mã hàng"] != vt["THCP"])]
     bo = bo.groupby("THCP").agg(SL=("SL", "sum")).reset_index()
-    rows.append(("THCP KHÁC (phiếu quà tặng / KM) - KHÔNG đưa vào Combo/Buffet", "", "", ""))
+    rows.append(("THCP KHÁC (phiếu quà tặng / KM) - KHÔNG đưa vào Combo/Buffet (chi tiết: sheet MonDiKem_0d mục III)", "", "", ""))
     rows.append(("Mã THCP", "Tên THCP", "SL món con", ""))
     for x in bo.itertuples(index=False):
         rows.append((x.THCP, ten_thcp.get(x.THCP, ""), float(x.SL), ""))
@@ -514,7 +529,7 @@ def main():
     print(f"Tháng   : {nhan_thang}")
     print(f"Alacarte: {n} dòng, doanh số {tong_ala:,.0f} (SoBH {tong_bh:,.0f})")
     print(f"Combo/Buffet: {len(thu_tu)} nhóm, giá trị dòng cha {tong_cha_gt:,.0f}")
-    print("SoVT ngoài Report: " + " | ".join(f"{k}: {v:,.0f}" for k, v in tong_muc.items()))
+    print("Món 0đ đi kèm (sheet MonDiKem_0d): " + " | ".join(f"{k}: {v:,.0f}" for k, v in tong_muc.items()))
     print(f"Mã cha mới chưa khai DanhMuc: {len(moi)} | Nhóm cần xem: {len(canh_bao_nhom)}")
     print(f"Xong -> {out}  ({time.time() - t0:.0f}s)")
 
