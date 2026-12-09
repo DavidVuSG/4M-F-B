@@ -200,10 +200,17 @@ class DanhMuc:
             if v['gansan'] and tp not in self.gansan: self.gansan[tp] = v['gansan']
             if v['ve']: self.ve.add(tp)
         # Type ghi đè (cột Type ở HangHoa): vd COMBO RAU, COMBO NẤM là món lẻ -> ALACARTE
-        self.type_ep = {}
+        self.type_ep, self.loi_dm = {}, []
         for m, v in self.hh.items():
+            if v['loai'] and k(v['loai']) not in ('thcp', 'thcp_a', 'riêng', 'rieng') and nhom_loai(v['loai']) != 'VE':
+                self.loi_dm.append(('Loại THCP không hợp lệ', m, v['ten'],
+                                    f"'{v['loai']}' - chỉ dùng THCP / THCP_A / Vé Buffet / Riêng (xem sheet HuongDan); "
+                                    f"đang coi như Riêng"))
             ty = k(v.get('type'))
             if not ty: continue
+            if not (ty.startswith('ala') or ty.replace(' ', '') in ('combo,buffet', 'combo', 'buffet')):
+                self.loi_dm.append(('Type không hợp lệ', m, v['ten'],
+                                    f"'{v.get('type')}' - chỉ dùng ALACARTE hoặc COMBO, BUFFET; đang coi là COMBO, BUFFET"))
             ty = 'ALACARTE' if ty.startswith('ala') else 'COMBO, BUFFET'
             self.type_ep.setdefault(v['misa'] or m, ty)
         # Combo bổ sung (sheet ComboThem): mã cha không có trong productCombo, vd PANNA COTTA - Tặng khi dùng combo
@@ -1193,6 +1200,7 @@ def chay(thu_muc, pxk=None):
         ky.bao('Không thấy file productCombo', '', '', '',
                'Món con 0đ chưa gán THCP theo cấu trúc combo (mã KM / quà tặng có thể bị gán vào combo/buffet '
                'cùng bill). Để file productCombo (KAS) ở thư mục kỳ hoặc thư mục cha rồi chạy lại', 2)
+    for loai, m, t, ct in dm.loi_dm: ky.bao(loai, '', m, t, ct, 2)
     for m, t in dm.tu_them:
         ky.bao('Combo trong productCombo chưa khai Loại THCP', '', m, t,
                'Đang tự coi là THCP (nhóm Buffet/Combo) - bổ sung cột Loại THCP ở sheet HangHoa', 2)
