@@ -6,6 +6,8 @@ bhxk.py - Tạo file import MISA "Bán hàng + Xuất kho" (BHXK) từ dữ li�
     SalesSummaryByInvoiceReport.xlsx   (KAS - báo cáo bán hàng chi tiết theo hóa đơn; nhiều file cũng được)
     Invoice.xlsx                       (HĐĐT; nhiều file cũng được)
     GiftCardUse.xlsx                   (KAS - báo cáo sử dụng thẻ giảm giá; không có cũng chạy)
+    productCombo*.xlsx                 (KAS - danh sách combo & món con; để ở thư mục kỳ hoặc thư mục cha;
+                                        không có cũng chạy nhưng không gán THCP theo cấu trúc combo)
     DanhMuc_BHXK.xlsx                  (danh mục; để ở thư mục kỳ hoặc thư mục cha)
 Chạy:  Tao_BHXK.bat   (hoặc: python bhxk.py [thư mục] [--pxk 177502])
 Kết quả:  <kỳ>_IMPORT_BHXK.xlsx  (2 sheet ImportBH_GOC, ImportXK_GOC theo mẫu MISA)
@@ -23,7 +25,7 @@ try:
 except ImportError:
     print('Thiếu thư viện openpyxl. Chạy: pip install openpyxl'); sys.exit(1)
 
-PHIEN_BAN = '1.6 (30/11/2026)'
+PHIEN_BAN = '1.7 (09/12/2026)'
 FILE_SO = 'SoPXK_da_dung.json'
 FILE_DM = 'DanhMuc_BHXK.xlsx'
 FILE_KQ = 'KetQua_BHXK.xlsx'
@@ -114,6 +116,18 @@ def tim_file(thu_muc, mau, bat_buoc=True, ten=''):
         raise Loi(f'Không thấy file {ten} trong thư mục "{thu_muc}" (tên file phải chứa "{mau}").')
     return fs
 
+def tim_combo(thu_muc):
+    """File productCombo (KAS) mới nhất ở thư mục kỳ hoặc các thư mục cha; None nếu không có."""
+    d = os.path.abspath(thu_muc)
+    for _ in range(4):
+        fs = [f for f in glob.glob(os.path.join(d, '*.xlsx'))
+              if re.search(r'productCombo', os.path.basename(f), re.I) and not os.path.basename(f).startswith('~$')]
+        if fs: return max(fs, key=os.path.getmtime)
+        d2 = os.path.dirname(d)
+        if d2 == d: break
+        d = d2
+    return None
+
 def tim_danh_muc(thu_muc):
     d = os.path.abspath(thu_muc)
     for _ in range(4):
@@ -130,7 +144,7 @@ class DanhMuc:
         self.path = path
         hh, _ = doc_bang(path, ['Mã KAS', 'Tên hàng', 'Mã thống kê', 'Mã kho', 'TK giá vốn', 'TK kho'],
                          ['VAT', 'Mã MISA', 'ĐVT MISA', 'Loại THCP', 'Master', 'Mã THCP gán sẵn',
-                          'Vé buffet tráng miệng', 'Mã khoản mục KM'], sheet='HangHoa')
+                          'Vé buffet tráng miệng', 'Mã khoản mục KM', 'Type'], sheet='HangHoa')
         self.hh = {}
         for r in hh:
             m = s(r['Mã KAS'])
@@ -144,7 +158,7 @@ class DanhMuc:
                               misa=s(r.get('Mã MISA')), dvt=s(r.get('ĐVT MISA')),
                               loai=s(r.get('Loại THCP')), master=s(r.get('Master')),
                               gansan=s(r.get('Mã THCP gán sẵn')), ve=bool(s(r.get('Vé buffet tráng miệng'))),
-                              kmkm=s(r.get('Mã khoản mục KM')))
+                              kmkm=s(r.get('Mã khoản mục KM')), type=s(r.get('Type')))
         pos, _ = doc_bang(path, ['Mã POS', 'Đơn vị', 'TK doanh thu', 'TK chiết khấu', 'Mã khách hàng',
                                  'Tên khách hàng'], sheet='POS')
         self.pos = {s(r['Mã POS']).upper(): {c: t(r[c]) for c in r} for r in pos if s(r['Mã POS'])}
@@ -185,6 +199,45 @@ class DanhMuc:
                 self.loai_goc[tp] = v['loai']
             if v['gansan'] and tp not in self.gansan: self.gansan[tp] = v['gansan']
             if v['ve']: self.ve.add(tp)
+        # Type ghi đè (cột Type ở HangHoa): vd COMBO RAU, COMBO NẤM là món lẻ -> ALACARTE
+        self.type_ep = {}
+        for m, v in self.hh.items():
+            ty = k(v.get('type'))
+            if not ty: continue
+            ty = 'ALACARTE' if ty.startswith('ala') else 'COMBO, BUFFET'
+            self.type_ep.setdefault(v['misa'] or m, ty)
+        # Combo bổ sung (sheet ComboThem): mã cha không có trong productCombo, vd PANNA COTTA - Tặng khi dùng combo
+        self.combo_them = defaultdict(OrderedDict)
+        try:
+            ct, _ = doc_bang(path, ['Mã cha', 'Mã con'], ['Số lượng'], sheet='ComboThem')
+            for r in ct:
+                cha, con = s(r['Mã cha']), s(r['Mã con'])
+                if cha and con: self.combo_them[cha][con] = so(r.get('Số lượng')) or 1
+        except (Loi, KeyError):
+            pass
+        self.cau_truc, self.file_combo, self.tu_them = {}, None, []
+
+    def nap_combo(self, path):
+        """Đọc productCombo (KAS): cột 'Mã hàng' = mã combo (cha), 'Mã combo' = món con.
+        Ghép thêm sheet ComboThem. Combo có >= 2 món con, Mã thống kê COMBO/BUFFET mà chưa khai Loại THCP
+        thì tự coi là THCP (nhóm Buffet/Combo) và báo ở CanXuLy để bổ sung DanhMuc."""
+        ct = defaultdict(OrderedDict)
+        if path:
+            data, _ = doc_bang(path, ['Mã hàng', 'Mã combo', 'Số lượng'], ['Tên hàng', 'Tên combo'])
+            for r in data:
+                cha, con = s(r['Mã hàng']), s(r['Mã combo'])
+                if cha and con and cha != con: ct[cha][con] = ct[cha].get(con, 0) + (so(r['Số lượng']) or 1)
+            self.file_combo = path
+        for cha, ds in self.combo_them.items():
+            for con, n in ds.items(): ct[cha][con] = n
+        self.cau_truc = dict(ct)
+        for cha, ds in self.cau_truc.items():
+            it = self.hh.get(cha)
+            if not it or len(ds) < 2: continue
+            tp = it['misa'] or cha
+            if tp in self.loai or k(it['mtk']) not in ('combo', 'buffet'): continue
+            self.loai[tp], self.ten_cha[tp], self.master[tp], self.loai_goc[tp] = 'THCP', it['ten'], '', 'THCP'
+            self.tu_them.append((cha, it['ten']))
 
 def nhom_loai(t):
     t = k(t)
@@ -433,6 +486,7 @@ class Ky:
         if kho == '156': t = ''
         elif tp in dm.loai: t = tp
         elif ln['dg'] != 0: t = tp
+        elif ln.get('thcp_ct'): t = ln['thcp_ct']             # từ 1.7: món con theo productCombo
         elif tp in dm.ve:
             if (b, 'VE') in cha_dau:
                 t = cha_dau[(b, 'VE')]
@@ -448,12 +502,64 @@ class Ky:
         else: t = tp
         return t, cb
 
+    # ---------- 4c. THCP theo cấu trúc combo (productCombo + ComboThem) ----------
+    def gan_cau_truc(self):
+        """Món 0đ là món con của một mã cha có trong bill (theo productCombo) -> THCP = mã cha đó.
+        Mỗi mã cha nhận tối đa SL cha x SL món con trong combo; bill có nhiều mã cha cùng chứa món đó
+        (vd COMBO THANH XUÂN + mã KM 999901687 cùng có CÁ DIÊU HỒNG nửa con) thì chia SL:
+        mã KM / quà tặng nhận trước, combo/buffet nhận sau; SL còn thừa đi theo cách cũ."""
+        dm = self.dm
+        self.n_ct, self.tach_ct = 0, []
+        if not dm.cau_truc: return
+        theo_bill = defaultdict(list)
+        for ln in self.lines: theo_bill[ln['bill_goc']].append(ln)
+        thay = {}                                   # id(dòng) -> các dòng sau khi tách
+        for b, ls in theo_bill.items():
+            sl_cha = OrderedDict()
+            for ln in ls:
+                if ln['ma'] in dm.cau_truc and ln['sl'] > 0:
+                    sl_cha[ln['ma']] = sl_cha.get(ln['ma'], 0) + ln['sl']
+            if not sl_cha: continue
+            nhom_bf = lambda c: dm.loai.get(dm.ma_tp.get(c) or c) in ('THCP', 'THCP_A')
+            thu_tu = sorted(sl_cha, key=lambda c: (nhom_bf(c), list(sl_cha).index(c)))
+            con_lai = {(c, x): sl_cha[c] * n for c in thu_tu for x, n in dm.cau_truc[c].items()}
+            for ln in ls:
+                it = dm.hh.get(ln['ma']) or {}
+                if (ln['dg'] != 0 or ln['ma'] in sl_cha or ln['matp'] in dm.loai or it.get('kho') == '156'
+                        or ln['sl'] <= 0):
+                    continue
+                can, chia = ln['sl'], []
+                for c in thu_tu:
+                    q = min(can, con_lai.get((c, ln['ma']), 0))
+                    if q <= 0: continue
+                    chia.append((c, q)); con_lai[(c, ln['ma'])] -= q; can -= q
+                    if can <= 0: break
+                if not chia: continue
+                if can > 0: chia.append((None, can))
+                if len(chia) > 1 and (ln['tien'] or ln['giam'] or ln['thue']):
+                    chia = chia[:1]                         # dòng có tiền: không tách, gán cả dòng
+                ds_dong = []
+                for c, q in chia:
+                    x = dict(ln, sl=q) if len(chia) > 1 else ln
+                    x['thcp_ct'] = (dm.ma_tp.get(c) or c) if c else ''
+                    ds_dong.append(x)
+                    if c: self.n_ct += 1
+                if len(chia) > 1:
+                    ds = ', '.join(f"{q} vào {dm.ma_tp.get(c) or c}" if c else f"{q} theo cách cũ" for c, q in chia)
+                    self.tach_ct.append((b, ln['ma'], ln['ten'], ds))
+                    for x in ds_dong: x['ghi_ct'] = f'Tách SL theo combo trong bill: {ds}'
+                thay[id(ln)] = ds_dong
+        self.lines = [x for ln in self.lines for x in thay.get(id(ln), [ln])]
+        for b, ma, ten, ds in self.tach_ct:
+            self.bao('Tách SL món con giữa các mã cha (productCombo)', b, ma, ten, ds, 3)
+
     def gan_ma(self):
         dm = self.dm
         ten_data = {}
         for ln in self.lines:
             ln['matp'] = dm.ma_tp.get(ln['ma']) or ln['ma']
             ten_data.setdefault(ln['matp'], ln['ten'])
+        self.gan_cau_truc()
         # Từ 1.5: THCP làm theo bill KAS gốc TRƯỚC, gộp HĐ chỉ đổi mã bill (user chốt 26/11/2026)
         ct = self.cau_truc_cha('bill_goc')
         cha_dau, nhieu_cha, cha_trong_bill, tien_cha = ct
@@ -470,12 +576,13 @@ class Ky:
             tp = ln['matp']
             t, cb2 = self.chon_thcp(ln, kho, ln['bill_goc'], ct)
             cb += cb2
+            if ln.get('ghi_ct'): cb.append(ln['ghi_ct'])
             ln.update(kho=kho, mtk=mtk, thcp=t, ten_thcp=self.ten_ma(t, ten_data),
                       master=(dm.master.get(t) or t) if t else '',
                       tkgv=(it or {}).get('tkgv', ''), tkkho=(it or {}).get('tkkho', ''),
                       ma_misa=tp, dvt_misa=((it or {}).get('dvt') or ln['dvt']),
                       kiem_tra='; '.join(cb))
-            ln['type'] = self.loai_type(ln['ten_thcp'])
+            ln['type'] = self.loai_type(ln['ten_thcp'], t)
             if (it or {}).get('dvt') and k(it['dvt']) != k(ln['dvt']):
                 ln['kiem_tra'] = '; '.join(x for x in [ln['kiem_tra'], f"ĐVT KAS '{ln['dvt']}' -> MISA '{it['dvt']}'"] if x)
         for (m, t), n in thieu_ma.items():
@@ -488,7 +595,8 @@ class Ky:
         if not t: return ''
         return ten_data.get(t) or self.dm.ten_cha.get(t) or (self.dm.hh.get(t) or {}).get('ten', '')
 
-    def loai_type(self, ten_t):
+    def loai_type(self, ten_t, ma_t=''):
+        if ma_t and ma_t in self.dm.type_ep: return self.dm.type_ep[ma_t]
         return 'COMBO, BUFFET' if any(w in k(ten_t) for w in self.dm.type_kw) else 'ALACARTE'
 
     # ---------- 4a. Bill gộp: so THCP mới (theo bill gốc) với cách cũ (theo bill sau gộp, bản <= 1.4) ----------
@@ -504,7 +612,7 @@ class Ky:
             if t_cu == ln['thcp']: continue
             ten_cu = self.ten_ma(t_cu, ten_data)
             self.thcp_gop.append([ln['bill'], ln['bill_goc'], ln['ma_misa'], ln['ten'], ln['sl'],
-                                  ln['thcp'], ln['ten_thcp'], ln['type'], t_cu, ten_cu, self.loai_type(ten_cu)])
+                                  ln['thcp'], ln['ten_thcp'], ln['type'], t_cu, ten_cu, self.loai_type(ten_cu, t_cu)])
             ln['kiem_tra'] = '; '.join(x for x in [ln['kiem_tra'],
                                        f"Bill gộp: THCP theo bill gốc {ln['bill_goc']} (bản cũ <= 1.4 ra {t_cu})"] if x)
             theo_bill[ln['bill']].append(f"{ln['ten']} ({ln['bill_goc']}): {ln['thcp']} - cũ {t_cu}")
@@ -1002,6 +1110,7 @@ def tao_ket_qua(ky, path, ten_import, n_bh, n_xk, ten_ky_hien):
         ['Bill nhiều CTKM - tách khoản mục theo dòng (sheet TachKhoanMuc)', len({r[1] for r in ky.tach_km}), '', ''],
         ['  trong đó dòng có khoản mục khác bản cũ <= 1.5', sum(1 for r in ky.tach_km if r[6] != r[8]), '', ''],
         ['Bill cần bổ sung Diễn giải (bill gộp / HĐ thay thế - CanXuLy)', ky.n_dien_giai, '', ''],
+        ['Dòng 0đ gán THCP theo productCombo / dòng tách SL', getattr(ky, 'n_ct', 0), len(getattr(ky, 'tach_ct', [])), ''],
         ['Dòng cần xem THCP (cột Kiểm tra ở Data)', ky.n_canh_bao_thcp, '', ''],
         ['Bill có ≥ 2 món cha cùng nhóm (CheckTHCP tô hồng)', ky.n_bill_lap, '', ''],
         ['  trong đó cần kiểm tra tay (combo có tiền ngang hàng, tô vàng)', ky.n_bill_can_xem, '', ''],
@@ -1073,9 +1182,20 @@ def chay(thu_muc, pxk=None):
     thu_muc = os.path.abspath(thu_muc)
     print(f'BHXK {PHIEN_BAN} - thư mục: {thu_muc}')
     dm = DanhMuc(tim_danh_muc(thu_muc))
+    dm.nap_combo(tim_combo(thu_muc))
     print(f'  Danh mục: {len(dm.hh)} mã hàng, {len(dm.pos)} POS, {len(dm.km)} khuyến mãi')
     cb = []
     ky = Ky(thu_muc, dm, cb)
+    if dm.file_combo:
+        ky.files['productCombo'] = [dm.file_combo]
+        print(f'  productCombo: {len(dm.cau_truc)} mã cha ({os.path.basename(dm.file_combo)})')
+    else:
+        ky.bao('Không thấy file productCombo', '', '', '',
+               'Món con 0đ chưa gán THCP theo cấu trúc combo (mã KM / quà tặng có thể bị gán vào combo/buffet '
+               'cùng bill). Để file productCombo (KAS) ở thư mục kỳ hoặc thư mục cha rồi chạy lại', 2)
+    for m, t in dm.tu_them:
+        ky.bao('Combo trong productCombo chưa khai Loại THCP', '', m, t,
+               'Đang tự coi là THCP (nhóm Buffet/Combo) - bổ sung cột Loại THCP ở sheet HangHoa', 2)
     ky.doc_kas()
     print(f"  KAS: {len(ky.lines):,} dòng, {len(ky.thu_tu_bill)} bill (bỏ {ky.n_bo} dòng NỒI / CHỌN THÊM)")
     ky.doc_hoa_don()
