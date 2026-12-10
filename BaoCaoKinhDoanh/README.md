@@ -6,10 +6,8 @@
 
 | Sheet | Nội dung |
 |---|---|
-| Tổng quan | KPI 511 và 521; bảng 1: doanh thu 511 theo nhà hàng (năm, cùng kỳ, tỷ trọng, lũy kế); bảng 2: 511 − 521 = DT thuần năm hiện tại + biểu đồ |
-| Theo tháng | Doanh thu 511 từng nhà hàng qua từng tháng, cộng cả năm |
-| 521 theo tháng | Giảm trừ 521 từng nhà hàng qua từng tháng + giảm trừ theo loại (Marketing / Nhân sự / Online) |
-| DT thuần theo tháng | 511 − 521 từng nhà hàng qua từng tháng + biểu đồ 511 / 521 / DT thuần |
+| Tổng quan | 3 hàng KPI (511 / 521 / 511 − 521) và 3 bảng theo nhà hàng xếp chồng: 1. Doanh thu 511 (năm, cùng kỳ, tăng trưởng, tỷ trọng, lũy kế), 2. Giảm trừ 521 (tách Marketing / Nhân sự / Online, % 521/511), 3. DT thuần 511 − 521 + biểu đồ |
+| Theo tháng | Cùng cột tháng, xếp chồng: 1. Doanh thu 511 → 2. Giảm trừ 521 (kèm 521 theo loại) → 3. DT thuần 511 − 521, kèm biểu đồ toàn hệ thống |
 | % Giảm trừ | Tỷ lệ 521 / 511 từng nhà hàng mỗi tháng (tô đỏ ≥ 10%, vàng 6–10%) |
 | Lũy kế | Cộng dồn từ đầu năm và cộng dồn liên tục từ T01/2025 + biểu đồ |
 | Tỷ trọng | % đóng góp của từng nhà hàng mỗi tháng + biểu đồ cơ cấu |
