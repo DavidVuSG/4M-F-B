@@ -535,19 +535,48 @@ def write_report(fr, warnings, out_path, src_name):
     kpis = [
         (f"Doanh thu năm {prev}", tot_prev_full, MIL),
         (f"Lũy kế {cur} ({ytd_label})", tot_cur_ytd, MIL),
-        (f"Cùng kỳ {prev} ({ytd_label})", tot_prev_ytd, MIL),
-        ("Tăng trưởng cùng kỳ", tot_cur_ytd / tot_prev_ytd - 1 if tot_prev_ytd else None, PCT),
-        ("Lũy kế toàn bộ", tot_all, MIL),
+        (f"511 – Cùng kỳ {prev} ({ytd_label})", tot_prev_ytd, MIL),
+        ("511 – Tăng trưởng cùng kỳ", tot_cur_ytd / tot_prev_ytd - 1 if tot_prev_ytd else None, PCT),
+        (f"511 – Lũy kế ({months[0].label} – {last.label})", tot_all, MIL),
     ]
     ded_cur = sum(ysum(c, cur, src=ded) for c, _ in units) if has521 else 0
     net_cur = sum(ysum(c, cur, src=net) for c, _ in units) if has521 else 0
+    GREEN = PatternFill("solid", fgColor="385723")
+    ORANGE = PatternFill("solid", fgColor="C55A11")
+    # Phần năm trước có số 521 (VD chỉ T12/2025)
+    prev521 = [m for m in m521 if m.year == prev] if has521 else []
+    if len(prev521) == 12:
+        prev521_lbl = f"Năm {prev}"
+    elif len(prev521) > 1:
+        prev521_lbl = f"T{prev521[0].month:02d}–T{prev521[-1].month:02d}/{prev}"
+    elif prev521:
+        prev521_lbl = prev521[0].label
+    else:
+        prev521_lbl = None
+    all521_lbl = f"{m521[0].label} – {m521[-1].label}" if has521 else ""
+
+    def psum(src, code=None, ms=None):
+        cs = [code] if code else [c for c, _ in units]
+        return sum(src.get((c, m.label), 0) for c in cs for m in ms)
+
+    kpis[0] = (f"511 – Doanh thu năm {prev}", tot_prev_full, MIL)
+    kpis[1] = (f"511 – Lũy kế {cur} ({ytd_label})", tot_cur_ytd, MIL)
     kpi_rows = [(4, kpis, HEAD_FILL)]
     if has521:
-        kpi_rows.append((7, [
-            (f"Giảm trừ 521 – {cur} ({ytd_label})", ded_cur, MIL),
-            (f"DT thuần (511 − 521) – {cur}", net_cur, MIL),
-            ("% Giảm trừ / Doanh thu 511", ded_cur / tot_cur_ytd if tot_cur_ytd else None, PCT),
-        ], PatternFill("solid", fgColor="385723")))
+        ded_all = psum(ded, ms=m521)
+        net_all = psum(net, ms=m521)
+        k521 = [(f"521 – {prev521_lbl}", psum(ded, ms=prev521), MIL)] if prev521 else []
+        kn = [(f"511−521 – {prev521_lbl}", psum(net, ms=prev521), MIL)] if prev521 else []
+        kpi_rows.append((7, k521 + [
+            (f"521 – Lũy kế {cur} ({ytd_label})", ded_cur, MIL),
+            (f"% 521 / 511 ({cur})", ded_cur / tot_cur_ytd if tot_cur_ytd else None, PCT),
+            (f"521 – Lũy kế ({all521_lbl})", ded_all, MIL),
+        ], ORANGE))
+        kpi_rows.append((10, kn + [
+            (f"511−521 – Lũy kế {cur} ({ytd_label})", net_cur, MIL),
+            (f"% DT thuần / 511 ({cur})", net_cur / tot_cur_ytd if tot_cur_ytd else None, PCT),
+            (f"511−521 – Lũy kế ({all521_lbl})", net_all, MIL),
+        ], GREEN))
     for kr, items, fill in kpi_rows:
         for i, (k, v, fmt) in enumerate(items):
             c = 1 + i * 2
@@ -564,99 +593,121 @@ def write_report(fr, warnings, out_path, src_name):
         ws.row_dimensions[kr].height = 32
         ws.row_dimensions[kr + 1].height = 36
 
+    def write_table(start, heading, fill, hdr, rows_vals, money, pct, ints=(), sums=(), total_vals=None):
+        """Bảng theo nhà hàng: dòng tiêu đề mục, dòng tiêu đề cột, các nhà hàng, dòng TỔNG CỘNG."""
+        ws.cell(start, 1, heading).font = Font(bold=True, color=fill.fgColor.rgb[-6:], size=12)
+        hr = start + 1
+        for i, h in enumerate(hdr, 1):
+            ws.cell(hr, i, h)
+        style_header(ws, hr, 1, len(hdr), fill=fill)
+        ws.row_dimensions[hr].height = 36
+        r = hr + 1
+        for vals in rows_vals:
+            for i, v in enumerate(vals, 1):
+                ws.cell(r, i, v)
+            r += 1
+        lr = r - 1
+        ws.cell(r, 2, "TỔNG CỘNG")
+        for c in sums:
+            L = get_column_letter(c)
+            ws.cell(r, c, f"=SUM({L}{hr+1}:{L}{lr})")
+        for c, v in (total_vals or {}).items():
+            ws.cell(r, c, v)
+        style_body(ws, hr + 1, r, 1, len(hdr))
+        for rr in range(hr + 1, r + 1):
+            for c in money:
+                ws.cell(rr, c).number_format = MIL
+            for c in pct:
+                ws.cell(rr, c).number_format = PCT
+                ws.cell(rr, c).alignment = Alignment(horizontal="right")
+            for c in ints:
+                ws.cell(rr, c).number_format = "0"
+        style_total(ws, r, 1, len(hdr))
+        return hr, lr, r
+
+    # ---- Bảng 1: 511
     hdr = ["Mã", "Nhà hàng",
            f"Năm {prev}", f"{ytd_label}/{prev}", f"{ytd_label}/{cur}", "Tăng trưởng cùng kỳ",
            f"Tỷ trọng {prev}", f"Tỷ trọng {cur}", "Lũy kế toàn bộ", "Tỷ trọng lũy kế",
            "Số tháng hoạt động", "Bình quân / tháng"]
-    H = 11 if has521 else 7
-    ws.cell(H - 1, 1, "1. DOANH THU BÁN HÀNG (TK 511)").font = Font(bold=True, color=NAVY, size=12)
-    for i, h in enumerate(hdr, 1):
-        ws.cell(H, i, h)
-    style_header(ws, H, 1, len(hdr))
-    ws.row_dimensions[H].height = 36
-    r = H + 1
+    rows1 = []
     for code, name in units:
         p_full = ysum(code, prev) if prev else 0
         p_ytd = ysum(code, prev, max(ytd_months)) if prev else 0
         c_ytd = ysum(code, cur)
         allv = sum(total.get((code, m.label), 0) for m in months)
         active = sum(1 for m in months if total.get((code, m.label), 0) > 0)
-        vals = [code, name, p_full, p_ytd, c_ytd,
-                (c_ytd / p_ytd - 1) if p_ytd else ("Mới" if c_ytd else None),
-                p_full / tot_prev_full if tot_prev_full else None,
-                c_ytd / tot_cur_ytd if tot_cur_ytd else None,
-                allv, allv / tot_all if tot_all else None,
-                active, allv / active if active else None]
-        for i, v in enumerate(vals, 1):
-            ws.cell(r, i, v)
-        r += 1
-    last_row = r - 1
-    ws.cell(r, 2, "TỔNG CỘNG")
-    for c in (3, 4, 5, 9):
-        L = get_column_letter(c)
-        ws.cell(r, c, f"=SUM({L}{H+1}:{L}{last_row})")
-    ws.cell(r, 6, f"=IFERROR(E{r}/D{r}-1,\"\")")
-    for c in (7, 8, 10):
-        ws.cell(r, c, 1)
-    style_body(ws, H + 1, r, 1, len(hdr))
-    for rr in range(H + 1, r + 1):
-        for c in (6, 7, 8, 10):
-            ws.cell(rr, c).number_format = PCT
-        ws.cell(rr, 11).number_format = "0"
-        ws.cell(rr, 6).alignment = Alignment(horizontal="right")
-    for c in (3, 4, 5, 9, 12):
-        for rr in range(H + 1, r + 1):
-            ws.cell(rr, c).number_format = MIL
-    style_total(ws, r, 1, len(hdr))
-    total_row = r
+        rows1.append([code, name, p_full, p_ytd, c_ytd,
+                      (c_ytd / p_ytd - 1) if p_ytd else ("Mới" if c_ytd else None),
+                      p_full / tot_prev_full if tot_prev_full else None,
+                      c_ytd / tot_cur_ytd if tot_cur_ytd else None,
+                      allv, allv / tot_all if tot_all else None,
+                      active, allv / active if active else None])
+    T1 = (13 if has521 else 7)
+    H, last_row, total_row = write_table(
+        T1, "1. DOANH THU BÁN HÀNG (TK 511)", HEAD_FILL, hdr, rows1,
+        money=(3, 4, 5, 9, 12), pct=(6, 7, 8, 10), ints=(11,), sums=(3, 4, 5, 9),
+        total_vals={7: 1, 8: 1, 10: 1})
+    ws.cell(total_row, 6, f"=IFERROR(E{total_row}/D{total_row}-1,\"\")")
     note_r = total_row + 2
 
     if has521:
-        H2 = total_row + 3
-        ws.cell(H2 - 1, 1, f"2. DOANH THU THUẦN = 511 − 521  ({cur}, {ytd_label})").font = Font(bold=True, color="385723", size=12)
         parts_lbl = [lbl for _, lbl, _ in parts_used]
-        hdr2 = (["Mã", "Nhà hàng", "Doanh thu 511", "Giảm trừ 521"]
-                + [f"– {x}" for x in parts_lbl] + ["DT thuần (511 − 521)", "% Giảm trừ / 511", "Tỷ trọng DT thuần"])
-        for i, h in enumerate(hdr2, 1):
-            ws.cell(H2, i, h)
-        style_header(ws, H2, 1, len(hdr2), fill=PatternFill("solid", fgColor="385723"))
-        ws.row_dimensions[H2].height = 36
-        r = H2 + 1
+        # ---- Bảng 2: 521
+        hdr2 = (["Mã", "Nhà hàng"] + ([f"521 {prev521_lbl}"] if prev521 else [])
+                + [f"521 {ytd_label}/{cur}"] + [f"– {x}" for x in parts_lbl]
+                + [f"% 521 / 511 ({cur})", f"Tỷ trọng {cur}", f"Lũy kế ({all521_lbl})", "Tỷ trọng lũy kế"])
+        rows2 = []
         for code, name in units:
-            d511_ = ysum(code, cur)
-            d521_ = ysum(code, cur, src=ded)
-            vals = ([code, name, d511_, d521_]
-                    + [ysum(code, cur, src=fr["ded_parts"][k]) for k, _, _ in parts_used]
-                    + [ysum(code, cur, src=net), d521_ / d511_ if d511_ else None,
-                       ysum(code, cur, src=net) / net_cur if net_cur else None])
-            for i, v in enumerate(vals, 1):
-                ws.cell(r, i, v)
-            r += 1
-        lr2 = r - 1
-        ws.cell(r, 2, "TỔNG CỘNG")
-        n_money = 4 + len(parts_used) + 1  # đến cột DT thuần
-        for c in range(3, n_money + 1):
-            L = get_column_letter(c)
-            ws.cell(r, c, f"=SUM({L}{H2+1}:{L}{lr2})")
-        Lg, Ld = get_column_letter(4), get_column_letter(3)
-        ws.cell(r, n_money + 1, f"=IFERROR({Lg}{r}/{Ld}{r},\"\")")
-        ws.cell(r, n_money + 2, 1)
-        style_body(ws, H2 + 1, r, 1, len(hdr2))
-        for rr in range(H2 + 1, r + 1):
-            for c in range(3, n_money + 1):
-                ws.cell(rr, c).number_format = MIL
-            for c in (n_money + 1, n_money + 2):
-                ws.cell(rr, c).number_format = PCT
-            ws.cell(rr, n_money).font = BOLD
-        style_total(ws, r, 1, len(hdr2))
-        note_r = r + 2
+            d_cur = ysum(code, cur, src=ded)
+            d_all = psum(ded, code, m521)
+            rows2.append([code, name] + ([psum(ded, code, prev521)] if prev521 else [])
+                         + [d_cur] + [ysum(code, cur, src=fr["ded_parts"][k]) for k, _, _ in parts_used]
+                         + [d_cur / ysum(code, cur) if ysum(code, cur) else None,
+                            d_cur / ded_cur if ded_cur else None,
+                            d_all, d_all / ded_all if ded_all else None])
+        off = 1 if prev521 else 0
+        c_cur = 3 + off
+        c_pct = c_cur + 1 + len(parts_used)
+        c_all = c_pct + 2
+        money2 = tuple(range(3, c_pct)) + (c_all,)
+        _, _, tr2 = write_table(
+            total_row + 3, "2. GIẢM TRỪ DOANH THU (TK 521)", ORANGE, hdr2, rows2,
+            money=money2, pct=(c_pct, c_pct + 1, c_all + 1), sums=money2,
+            total_vals={c_pct: ded_cur / tot_cur_ytd if tot_cur_ytd else None, c_pct + 1: 1, c_all + 1: 1})
+
+        # ---- Bảng 3: DT thuần
+        hdr3 = (["Mã", "Nhà hàng"] + ([f"511−521 {prev521_lbl}"] if prev521 else [])
+                + [f"511−521 {ytd_label}/{cur}", f"% DT thuần / 511 ({cur})", f"Tỷ trọng {cur}",
+                   f"Lũy kế ({all521_lbl})", "Tỷ trọng lũy kế", f"Bình quân / tháng {cur}"])
+        n_cur = len([m for m in m521 if m.year == cur])
+        rows3 = []
+        for code, name in units:
+            n_c = ysum(code, cur, src=net)
+            n_all = psum(net, code, m521)
+            active = sum(1 for m in m521 if m.year == cur and total.get((code, m.label), 0) > 0)
+            rows3.append([code, name] + ([psum(net, code, prev521)] if prev521 else [])
+                         + [n_c, n_c / ysum(code, cur) if ysum(code, cur) else None,
+                            n_c / net_cur if net_cur else None,
+                            n_all, n_all / net_all if net_all else None,
+                            n_c / active if active else None])
+        c3 = 3 + off
+        _, _, tr3 = write_table(
+            tr2 + 3, "3. DOANH THU THUẦN = 511 − 521", GREEN, hdr3, rows3,
+            money=tuple(range(3, c3 + 1)) + (c3 + 3, c3 + 5), pct=(c3 + 1, c3 + 2, c3 + 4),
+            sums=tuple(range(3, c3 + 1)) + (c3 + 3,),
+            total_vals={c3 + 1: net_cur / tot_cur_ytd if tot_cur_ytd else None, c3 + 2: 1, c3 + 4: 1,
+                        c3 + 5: net_cur / n_cur if n_cur else None})
+        for rr in range(tr2 + 5, tr3 + 1):
+            ws.cell(rr, c3).font = BOLD
+        note_r = tr3 + 2
     notes = [
         "Ghi chú:",
         "• Bảng số liệu tính bằng đồng (VND). Riêng trục biểu đồ hiển thị theo triệu đồng cho dễ đọc.",
         f"• POS001 gồm cả doanh thu Ăn sáng. Tăng trưởng cùng kỳ = {ytd_label}/{cur} so với {ytd_label}/{prev}.",
         "• 'Mới' = nhà hàng chưa có doanh thu cùng kỳ năm trước.",
         (f"• DT thuần = Doanh thu 511 trừ các khoản giảm trừ 521 (Marketing, Nhân sự, Online, hàng trả lại). "
-         f"Sheet 521 chỉ có số liệu từ {m521[0].label}, nên các tháng trước đó chưa tính được DT thuần."
+         f"Sheet 521 chỉ có số liệu từ {m521[0].label}, nên các tháng trước đó chưa tính được 521 và DT thuần."
          if has521 else "• Không tìm thấy sheet 521 trong file nguồn nên chưa tính DT thuần."),
         f"• Có {sum(1 for w in warnings if w[0]=='ĐÃ SỬA')} số sai đã được sửa trong báo cáo và "
         f"{sum(1 for w in warnings if w[0] not in ('ĐÃ SỬA','THÔNG TIN'))} điểm cần kế toán rà soát — xem sheet 'Kiểm tra dữ liệu'.",
@@ -667,7 +718,7 @@ def write_report(fr, warnings, out_path, src_name):
     widths = [9, 26, 17, 17, 17, 15, 15, 15, 18, 13, 13, 16]
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
-    ws.freeze_panes = ws.cell(H + 1, 3)
+    ws.freeze_panes = "C1"  # giữ cột Mã, Nhà hàng khi cuộn ngang
 
     # Biểu đồ: so sánh cùng kỳ theo nhà hàng
     ch = BarChart()
@@ -764,91 +815,130 @@ def write_report(fr, warnings, out_path, src_name):
             return sum(total.get((c, obj.label), 0) for c, _ in units)
         return total.get((code, obj.label), 0) or None
 
-    s, HR, lr, tr, cols = month_sheet("Theo tháng", "DOANH THU THEO THÁNG – THEO NHÀ HÀNG", tot_get)
-    mcols = [cc for k, _, cc in cols if k == "m"]
-    # Biểu đồ tổng doanh thu theo tháng (dòng TỔNG) — vẽ từ bảng phụ chỉ có cột tháng
-    aux = tr + 3
-    s.cell(aux, 2, "Bảng phụ cho biểu đồ").font = Font(italic=True, color="808080")
-    s.cell(aux + 1, 2, "Tháng")
-    s.cell(aux + 1, 3, "Tổng doanh thu")
-    for i, (k, m, cc) in enumerate([x for x in cols if x[0] == "m"]):
-        s.cell(aux + 2 + i, 2, m.label)
-        s.cell(aux + 2 + i, 3, tot_get(None, m)).number_format = MIL
-    ln = LineChart()
-    ln.title = "Tổng doanh thu toàn hệ thống theo tháng (triệu đồng)"
-    ln.add_data(Reference(s, min_col=3, min_row=aux + 1, max_row=aux + 1 + len(mcols)), titles_from_data=True)
-    ln.set_categories(Reference(s, min_col=2, min_row=aux + 2, max_row=aux + 1 + len(mcols)))
-    ln.y_axis.numFmt = "#,##0,,"
-    ln.legend = None
-    ln.height, ln.width = 9, 26
-    s.add_chart(ln, f"E{tr + 3}")
+    def src_get(src):
+        def g(code, obj):
+            if isinstance(obj, tuple):
+                y = obj[1]
+                cs = [code] if code else [c for c, _ in units]
+                return sum(src.get((c, m.label), 0) for c in cs for m in m521 if m.year == y) or None
+            if code is None:
+                return sum(src.get((c, obj.label), 0) for c, _ in units)
+            return src.get((code, obj.label), 0) or None
+        return g
 
-    # ------------------------------------------------------------------ 521 / DT thuần / % giảm trừ
+    # Theo tháng: 3 khối xếp chồng (511 trên, 521 dưới, rồi 511 − 521), cột tháng thẳng hàng
+    s = wb.create_sheet("Theo tháng")
+    title(s, "DOANH THU THEO THÁNG – THEO NHÀ HÀNG (511 – 521 – DT THUẦN)",
+          f"ĐVT: đồng (VND)  •  511: {months[0].label} – {last.label}"
+          + (f"  •  521: {m521[0].label} – {m521[-1].label} (trước đó chưa có số liệu 521)" if has521 else ""))
+    tcols = []
+    c = 3
+    for y in years:
+        ym = [m for m in months if m.year == y]
+        for m in ym:
+            tcols.append(("m", m, c))
+            c += 1
+        tcols.append(("y", y, c))
+        c += 1
+    t_last = c - 1
+
+    def year_label(y):
+        n = len([m for m in months if m.year == y])
+        return f"Cả năm {y}" if (n == 12 and y != cur) else f"Lũy kế {y}"
+
+    def month_block(start, heading, fill, getter, avail=None):
+        s.cell(start, 1, heading).font = Font(bold=True, color=fill.fgColor.rgb[-6:], size=12)
+        hr = start + 1
+        s.cell(hr, 1, "Mã")
+        s.cell(hr, 2, "Nhà hàng")
+        for kind, obj, cc in tcols:
+            s.cell(hr, cc, obj.label if kind == "m" else year_label(obj))
+        style_header(s, hr, 1, t_last, fill=fill)
+        for kind, obj, cc in tcols:
+            if kind == "y":
+                s.cell(hr, cc).fill = PatternFill("solid", fgColor="C00000")
+
+        def ok(kind, obj):  # cột có số liệu không
+            if avail is None:
+                return True
+            if kind == "m":
+                return obj.label in avail
+            return all(m.label in avail for m in months if m.year == obj)
+
+        rr = hr + 1
+        for code, uname in units:
+            s.cell(rr, 1, code)
+            s.cell(rr, 2, uname)
+            for kind, obj, cc in tcols:
+                if ok(kind, obj):
+                    s.cell(rr, cc, getter(code, obj) if kind == "m" else getter(code, ("year", obj)))
+            rr += 1
+        lr = rr - 1
+        s.cell(rr, 2, "TỔNG CỘNG")
+        for kind, obj, cc in tcols:
+            if ok(kind, obj):
+                L = get_column_letter(cc)
+                s.cell(rr, cc, f"=SUM({L}{hr+1}:{L}{lr})")
+        style_total(s, rr, 1, t_last)
+        style_body(s, hr + 1, rr, 1, t_last)
+        for kind, obj, cc in tcols:
+            for x in range(hr + 1, rr + 1):
+                s.cell(x, cc).number_format = MIL
+                if kind == "y":
+                    s.cell(x, cc).font = BOLD
+        return hr, lr, rr
+
+    _, _, tr = month_block(4, "1. DOANH THU BÁN HÀNG (TK 511)", HEAD_FILL, tot_get)
     if has521:
-        GREEN = PatternFill("solid", fgColor="385723")
-
-        def src_get(src):
-            def g(code, obj):
-                if isinstance(obj, tuple):
-                    y = obj[1]
-                    cs = [code] if code else [c for c, _ in units]
-                    return sum(src.get((c, m.label), 0) for c in cs for m in m521 if m.year == y)
-                if code is None:
-                    return sum(src.get((c, obj.label), 0) for c, _ in units)
-                return src.get((code, obj.label), 0) or None
-            return g
-
-        month_sheet("521 theo tháng", "CÁC KHOẢN GIẢM TRỪ DOANH THU (TK 521) THEO THÁNG – THEO NHÀ HÀNG",
-                    src_get(ded), mlist=m521, head_fill=GREEN)
-
-        # Thêm bảng 521 theo loại (Marketing / Nhân sự / Online / Trả lại) cho toàn hệ thống
-        s521 = wb["521 theo tháng"]
-        start = 4 + len(units) + 4
-        s521.cell(start - 1, 1, "GIẢM TRỪ THEO LOẠI – TOÀN HỆ THỐNG").font = Font(bold=True, color="385723", size=12)
-        s521.cell(start, 2, "Loại giảm trừ")
-        for i, m in enumerate(m521):
-            s521.cell(start, 3 + i, m.label)
-        s521.cell(start, 3 + len(m521), "Cộng")
-        style_header(s521, start, 1, 3 + len(m521), fill=GREEN)
+        avail = {m.label for m in m521}
+        _, _, tr = month_block(tr + 3, "2. GIẢM TRỪ DOANH THU (TK 521)", ORANGE, src_get(ded), avail)
+        # 521 theo loại – toàn hệ thống (cùng cột tháng)
+        start = tr + 2
+        s.cell(start, 2, "521 theo loại – toàn hệ thống").font = Font(bold=True, italic=True, color="C55A11")
         for j, (k, lbl, _) in enumerate(parts_used):
             rr = start + 1 + j
-            s521.cell(rr, 2, lbl)
-            vals = [sum(fr["ded_parts"][k].get((c, m.label), 0) for c, _ in units) for m in m521]
-            for i, v in enumerate(vals):
-                s521.cell(rr, 3 + i, v)
-            s521.cell(rr, 3 + len(m521), sum(vals)).font = BOLD
-        rr = start + 1 + len(parts_used)
-        s521.cell(rr, 2, "TỔNG CỘNG")
-        for i in range(len(m521) + 1):
-            L = get_column_letter(3 + i)
-            s521.cell(rr, 3 + i, f"=SUM({L}{start+1}:{L}{rr-1})")
-        style_body(s521, start + 1, rr, 1, 3 + len(m521))
-        style_total(s521, rr, 1, 3 + len(m521))
+            s.cell(rr, 2, f"– {lbl}")
+            for kind, obj, cc in tcols:
+                ms = [obj] if kind == "m" else [m for m in months if m.year == obj]
+                if all(m.label in avail for m in ms):
+                    s.cell(rr, cc, sum(fr["ded_parts"][k].get((c, m.label), 0) for c, _ in units for m in ms))
+            for kind, obj, cc in tcols:
+                s.cell(rr, cc).number_format = MIL
+                s.cell(rr, cc).font = Font(italic=True, bold=(kind == "y"))
+        tr = start + len(parts_used)
+        _, _, tr = month_block(tr + 3, "3. DOANH THU THUẦN = 511 − 521", GREEN, src_get(net), avail)
 
-        sn, HRn, lrn, trn, colsn = month_sheet(
-            "DT thuần theo tháng", "DOANH THU THUẦN (511 − 521) THEO THÁNG – THEO NHÀ HÀNG",
-            src_get(net), mlist=m521, head_fill=GREEN)
-        # Bảng phụ + biểu đồ: 511, 521, DT thuần toàn hệ thống
-        aux = trn + 3
-        sn.cell(aux, 2, "Bảng phụ cho biểu đồ").font = Font(italic=True, color="808080")
-        for i, h in enumerate(["Tháng", "Doanh thu 511", "Giảm trừ 521", "DT thuần"]):
-            sn.cell(aux + 1, 2 + i, h)
-        for i, m in enumerate(m521):
-            rr = aux + 2 + i
-            sn.cell(rr, 2, m.label)
-            for j, src in enumerate((total, ded, net)):
-                sn.cell(rr, 3 + j, sum(src.get((c, m.label), 0) for c, _ in units)).number_format = MIL
-        bc = BarChart()
-        bc.type = "col"
-        bc.title = "Doanh thu 511 – Giảm trừ 521 – DT thuần toàn hệ thống (triệu đồng)"
-        bc.add_data(Reference(sn, min_col=3, max_col=5, min_row=aux + 1, max_row=aux + 1 + len(m521)),
-                    titles_from_data=True)
-        bc.set_categories(Reference(sn, min_col=2, min_row=aux + 2, max_row=aux + 1 + len(m521)))
-        bc.y_axis.numFmt = "#,##0,,"
-        bc.height, bc.width = 10, 26
-        bc.legend.position = "b"
-        sn.add_chart(bc, f"G{trn + 3}")
+    s.column_dimensions["A"].width = 9
+    s.column_dimensions["B"].width = 26
+    for cc in range(3, t_last + 1):
+        s.column_dimensions[get_column_letter(cc)].width = 16
+    s.freeze_panes = "C4"
 
+    # Bảng phụ + biểu đồ toàn hệ thống theo tháng
+    aux = tr + 4
+    s.cell(aux, 2, "Bảng phụ cho biểu đồ").font = Font(italic=True, color="808080")
+    heads = ["Tháng", "Doanh thu 511"] + (["Giảm trừ 521", "DT thuần (511 − 521)"] if has521 else [])
+    for i, h in enumerate(heads):
+        s.cell(aux + 1, 2 + i, h)
+    for i, m in enumerate(months):
+        rr = aux + 2 + i
+        s.cell(rr, 2, m.label)
+        s.cell(rr, 3, tot_get(None, m)).number_format = MIL
+        if has521 and m in m521:
+            s.cell(rr, 4, src_get(ded)(None, m)).number_format = MIL
+            s.cell(rr, 5, src_get(net)(None, m)).number_format = MIL
+    ln = LineChart()
+    ln.title = "Toàn hệ thống theo tháng: 511 – 521 – DT thuần (triệu đồng)"
+    ln.add_data(Reference(s, min_col=3, max_col=1 + len(heads), min_row=aux + 1, max_row=aux + 1 + len(months)),
+                titles_from_data=True)
+    ln.set_categories(Reference(s, min_col=2, min_row=aux + 2, max_row=aux + 1 + len(months)))
+    ln.y_axis.numFmt = "#,##0,,"
+    ln.height, ln.width = 10, 28
+    ln.legend.position = "b"
+    s.add_chart(ln, f"G{aux}")
+
+    # ------------------------------------------------------------------ % giảm trừ
+    if has521:
         def pct_get(code, obj):
             cs = [code] if code else [c for c, _ in units]
             ms = [m for m in m521 if m.year == obj[1]] if isinstance(obj, tuple) else [obj]
