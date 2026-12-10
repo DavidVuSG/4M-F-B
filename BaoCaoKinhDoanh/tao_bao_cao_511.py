@@ -100,7 +100,9 @@ def find_months(ws) -> list[Month]:
              and _num(ws.cell(3, cc).value) > 1),
             c,
         )
-        year = [y for yc, y in years if yc <= val_col][-1]
+        before = [y for yc, y in years if yc <= val_col]
+        # Các cột trước nhãn 'NĂM ...' đầu tiên thuộc năm liền trước (VD: file 2025 có thêm 2024)
+        year = before[-1] if before else (years[0][1] - 1 if years else 0)
         months.append(Month(year, int(m.group(1)), val_col))
     return months
 
@@ -288,6 +290,8 @@ PARTS_521 = [
     ("ns", "Nhân sự", "bp nhân sự"),
     ("onl", "Online", "- online"),
     ("tra", "Hàng trả lại", "trả lại hàng"),
+    # Tháng chỉ có số tổng, chưa tách loại (VD: T01–T04/2025 trong file tháng 12.2025)
+    ("chua", "Chưa tách loại", None),
 ]
 
 
@@ -340,7 +344,7 @@ def read_521(path: str, d511) -> dict | None:
 
     total_row = find_row(lambda s: s.startswith("tổng các khoản giảm trừ"))
     part_rows = {k: find_row(lambda s, key=key: key in s, start=total_row, stop=total_row + 8)
-                 for k, _, key in PARTS_521}
+                 if key else None for k, _, key in PARTS_521}
     dt_row = find_row(lambda s: s.startswith("tổng doanh thu bán lẩu"))
     mkt_head = find_row(lambda s: s == "bộ phận marketing")
     ns_head = find_row(lambda s: s == "bộ phận nhân sự")
@@ -380,18 +384,21 @@ def read_521(path: str, d511) -> dict | None:
         col_tot = defaultdict(float)
         for code, c in b["cols"].items():
             parts = {k: (_num(ws.cell(r, c).value) or 0.0) if r else 0.0 for k, r in part_rows.items()}
+            stated = _num(ws.cell(total_row, c).value) or 0.0
+            if not any(parts.values()) and stated:
+                # Chỉ có dòng tổng, các dòng Marketing / Nhân sự để trống
+                parts["chua"] = stated
             parts["total"] = sum(parts.values())
             ded[(code, label)] = parts
             for k, v in parts.items():
                 col_tot[k] += v
             ref = f"{get_column_letter(c)}{total_row}"
-            stated = _num(ws.cell(total_row, c).value) or 0.0
             if abs(stated - parts["total"]) > 1:
                 warnings.append(("LỆCH", label, f"521 – {code}",
                                  f"Dòng 'Tổng các khoản giảm trừ' ghi {stated:,.0f}, cộng Marketing + Nhân sự "
                                  f"+ Online + Trả lại = {parts['total']:,.0f}. Báo cáo dùng số cộng chi tiết.", ref))
             # Dòng tổng Marketing so với chi tiết từng chương trình
-            if mkt_head and ns_head and part_rows["mkt"] and txt(ws.cell(mkt_head - 1, c).value) == txt(ws.cell(pos_row, c).value):
+            if mkt_head and ns_head and part_rows["mkt"] and not parts["chua"] and txt(ws.cell(mkt_head - 1, c).value) == txt(ws.cell(pos_row, c).value):
                 detail = sum(_num(ws.cell(r, c).value) or 0.0 for r in range(mkt_head + 1, ns_head)
                              if isinstance(ws.cell(r, c).value, (int, float)))
                 # Chương trình giao hàng online nằm trong chi tiết Marketing nhưng được tách sang dòng Online
@@ -421,6 +428,11 @@ def read_521(path: str, d511) -> dict | None:
         warnings.append(("CẦN XEM", months[0], "521 – năm",
                          f"Không xác định chắc năm của các tháng trong sheet 521 (chỉ khớp {best[0]}/{len(blocks)} "
                          f"tháng với sheet 511). Đang hiểu tháng đầu tiên là {months[0]}.", ""))
+    split = sorted({lbl for (_, lbl), p in ded.items() if p["chua"]}, key=lambda l: (l[3:], l[:3]))
+    if split:
+        warnings.append(("THÔNG TIN", f"{split[0]}–{split[-1]}", "521",
+                         f"Các tháng {', '.join(split)} chỉ có số tổng giảm trừ, chưa tách Marketing / Nhân sự "
+                         "nên báo cáo xếp vào loại 'Chưa tách loại'.", ""))
     return dict(ded=ded, months=months, warnings=warnings)
 
 
@@ -554,6 +566,10 @@ def write_report(fr, warnings, out_path, src_name):
     else:
         prev521_lbl = None
     all521_lbl = f"{m521[0].label} – {m521[-1].label}" if has521 else ""
+    # Cùng kỳ năm trước cho 521 / DT thuần: chỉ khi 521 năm trước có đủ các tháng tương ứng
+    cmp521 = [m for m in prev521 if m.month in ytd_months]
+    if len(cmp521) != len(ytd_months):
+        cmp521 = []
 
     def psum(src, code=None, ms=None):
         cs = [code] if code else [c for c, _ in units]
@@ -572,8 +588,10 @@ def write_report(fr, warnings, out_path, src_name):
             (f"% 521 / 511 ({cur})", ded_cur / tot_cur_ytd if tot_cur_ytd else None, PCT),
             (f"521 – Lũy kế ({all521_lbl})", ded_all, MIL),
         ], ORANGE))
+        net_prev_ytd = psum(net, ms=cmp521) if cmp521 else 0
         kpi_rows.append((10, kn + [
             (f"511−521 – Lũy kế {cur} ({ytd_label})", net_cur, MIL),
+        ] + ([("511−521 – Tăng trưởng cùng kỳ", net_cur / net_prev_ytd - 1, PCT)] if net_prev_ytd else []) + [
             (f"% DT thuần / 511 ({cur})", net_cur / tot_cur_ytd if tot_cur_ytd else None, PCT),
             (f"511−521 – Lũy kế ({all521_lbl})", net_all, MIL),
         ], GREEN))
@@ -652,7 +670,10 @@ def write_report(fr, warnings, out_path, src_name):
     note_r = total_row + 2
 
     if has521:
-        parts_lbl = [lbl for _, lbl, _ in parts_used]
+        # Bảng theo nhà hàng chỉ tách các loại phát sinh trong năm hiện tại
+        parts_cur = [p for p in parts_used
+                     if any(v for (_, ml), v in fr["ded_parts"][p[0]].items() if ml.endswith(f"/{cur}"))]
+        parts_lbl = [lbl for _, lbl, _ in parts_cur]
         # ---- Bảng 2: 521
         hdr2 = (["Mã", "Nhà hàng"] + ([f"521 {prev521_lbl}"] if prev521 else [])
                 + [f"521 {ytd_label}/{cur}"] + [f"– {x}" for x in parts_lbl]
@@ -662,13 +683,13 @@ def write_report(fr, warnings, out_path, src_name):
             d_cur = ysum(code, cur, src=ded)
             d_all = psum(ded, code, m521)
             rows2.append([code, name] + ([psum(ded, code, prev521)] if prev521 else [])
-                         + [d_cur] + [ysum(code, cur, src=fr["ded_parts"][k]) for k, _, _ in parts_used]
+                         + [d_cur] + [ysum(code, cur, src=fr["ded_parts"][k]) for k, _, _ in parts_cur]
                          + [d_cur / ysum(code, cur) if ysum(code, cur) else None,
                             d_cur / ded_cur if ded_cur else None,
                             d_all, d_all / ded_all if ded_all else None])
         off = 1 if prev521 else 0
         c_cur = 3 + off
-        c_pct = c_cur + 1 + len(parts_used)
+        c_pct = c_cur + 1 + len(parts_cur)
         c_all = c_pct + 2
         money2 = tuple(range(3, c_pct)) + (c_all,)
         _, _, tr2 = write_table(
@@ -676,28 +697,45 @@ def write_report(fr, warnings, out_path, src_name):
             money=money2, pct=(c_pct, c_pct + 1, c_all + 1), sums=money2,
             total_vals={c_pct: ded_cur / tot_cur_ytd if tot_cur_ytd else None, c_pct + 1: 1, c_all + 1: 1})
 
-        # ---- Bảng 3: DT thuần
-        hdr3 = (["Mã", "Nhà hàng"] + ([f"511−521 {prev521_lbl}"] if prev521 else [])
-                + [f"511−521 {ytd_label}/{cur}", f"% DT thuần / 511 ({cur})", f"Tỷ trọng {cur}",
-                   f"Lũy kế ({all521_lbl})", "Tỷ trọng lũy kế", f"Bình quân / tháng {cur}"])
+        # ---- Bảng 3: DT thuần (có cùng kỳ năm trước nếu 521 năm trước đủ các tháng tương ứng)
         n_cur = len([m for m in m521 if m.year == cur])
+        cols3 = [("Mã", None), ("Nhà hàng", None)]
+        if prev521:
+            cols3.append((f"511−521 {prev521_lbl}", "money"))
+        if cmp521:
+            cols3.append((f"511−521 {ytd_label}/{prev}", "money"))
+        cols3.append((f"511−521 {ytd_label}/{cur}", "money"))
+        if cmp521:
+            cols3.append(("Tăng trưởng cùng kỳ", "growth"))
+        cols3 += [(f"% DT thuần / 511 ({cur})", "pct"), (f"Tỷ trọng {cur}", "pct1"),
+                  (f"Lũy kế ({all521_lbl})", "money"), ("Tỷ trọng lũy kế", "pct1"),
+                  (f"Bình quân / tháng {cur}", "avg")]
         rows3 = []
         for code, name in units:
             n_c = ysum(code, cur, src=net)
+            n_p = psum(net, code, cmp521)
             n_all = psum(net, code, m521)
             active = sum(1 for m in m521 if m.year == cur and total.get((code, m.label), 0) > 0)
-            rows3.append([code, name] + ([psum(net, code, prev521)] if prev521 else [])
-                         + [n_c, n_c / ysum(code, cur) if ysum(code, cur) else None,
-                            n_c / net_cur if net_cur else None,
-                            n_all, n_all / net_all if net_all else None,
-                            n_c / active if active else None])
-        c3 = 3 + off
+            vals = {"money": iter([psum(net, code, prev521)] * bool(prev521) + [n_p] * bool(cmp521)
+                                  + [n_c, n_all]),
+                    "growth": iter([(n_c / n_p - 1) if n_p else ("Mới" if n_c else None)]),
+                    "pct": iter([n_c / ysum(code, cur) if ysum(code, cur) else None]),
+                    "pct1": iter([n_c / net_cur if net_cur else None, n_all / net_all if net_all else None]),
+                    "avg": iter([n_c / active if active else None])}
+            rows3.append([code, name] + [next(vals[k]) for _, k in cols3[2:]])
+        idx = {k: [i for i, (_, kk) in enumerate(cols3, 1) if kk == k] for k in ("money", "growth", "pct", "pct1", "avg")}
+        c3 = [i for i, (h, _) in enumerate(cols3, 1) if h == f"511−521 {ytd_label}/{cur}"][0]
+        tv = {i: 1 for i in idx["pct1"]}
+        tv[idx["pct"][0]] = net_cur / tot_cur_ytd if tot_cur_ytd else None
+        tv[idx["avg"][0]] = net_cur / n_cur if n_cur else None
         _, _, tr3 = write_table(
-            tr2 + 3, "3. DOANH THU THUẦN = 511 − 521", GREEN, hdr3, rows3,
-            money=tuple(range(3, c3 + 1)) + (c3 + 3, c3 + 5), pct=(c3 + 1, c3 + 2, c3 + 4),
-            sums=tuple(range(3, c3 + 1)) + (c3 + 3,),
-            total_vals={c3 + 1: net_cur / tot_cur_ytd if tot_cur_ytd else None, c3 + 2: 1, c3 + 4: 1,
-                        c3 + 5: net_cur / n_cur if n_cur else None})
+            tr2 + 3, "3. DOANH THU THUẦN = 511 − 521", GREEN, [h for h, _ in cols3], rows3,
+            money=tuple(idx["money"] + idx["avg"]), pct=tuple(idx["pct"] + idx["pct1"] + idx["growth"]),
+            sums=tuple(idx["money"]), total_vals=tv)
+        if cmp521:
+            g = idx["growth"][0]
+            Lp, Lc = get_column_letter(c3 - 1), get_column_letter(c3)
+            ws.cell(tr3, g, f'=IFERROR({Lc}{tr3}/{Lp}{tr3}-1,"")')
         for rr in range(tr2 + 5, tr3 + 1):
             ws.cell(rr, c3).font = BOLD
         note_r = tr3 + 2
@@ -707,7 +745,9 @@ def write_report(fr, warnings, out_path, src_name):
         f"• POS001 gồm cả doanh thu Ăn sáng. Tăng trưởng cùng kỳ = {ytd_label}/{cur} so với {ytd_label}/{prev}.",
         "• 'Mới' = nhà hàng chưa có doanh thu cùng kỳ năm trước.",
         (f"• DT thuần = Doanh thu 511 trừ các khoản giảm trừ 521 (Marketing, Nhân sự, Online, hàng trả lại). "
-         f"Sheet 521 chỉ có số liệu từ {m521[0].label}, nên các tháng trước đó chưa tính được 521 và DT thuần."
+         + (f"Sheet 521 chỉ có số liệu từ {m521[0].label}, nên các tháng trước đó chưa tính được 521 và DT thuần."
+            if m521[0].label != months[0].label else
+            "Các tháng chỉ có số tổng giảm trừ (chưa tách Marketing / Nhân sự) xếp vào cột 'Chưa tách loại'.")
          if has521 else "• Không tìm thấy sheet 521 trong file nguồn nên chưa tính DT thuần."),
         f"• Có {sum(1 for w in warnings if w[0]=='ĐÃ SỬA')} số sai đã được sửa trong báo cáo và "
         f"{sum(1 for w in warnings if w[0] not in ('ĐÃ SỬA','THÔNG TIN'))} điểm cần kế toán rà soát — xem sheet 'Kiểm tra dữ liệu'.",
@@ -830,7 +870,8 @@ def write_report(fr, warnings, out_path, src_name):
     s = wb.create_sheet("Theo tháng")
     title(s, "DOANH THU THEO THÁNG – THEO NHÀ HÀNG (511 – 521 – DT THUẦN)",
           f"ĐVT: đồng (VND)  •  511: {months[0].label} – {last.label}"
-          + (f"  •  521: {m521[0].label} – {m521[-1].label} (trước đó chưa có số liệu 521)" if has521 else ""))
+          + (f"  •  521: {m521[0].label} – {m521[-1].label}"
+             + (" (trước đó chưa có số liệu 521)" if m521[0].label != months[0].label else "") if has521 else ""))
     tcols = []
     c = 3
     for y in years:
@@ -1157,6 +1198,51 @@ def write_report(fr, warnings, out_path, src_name):
     wb.save(out_path)
 
 
+def merge_521_from_other_files(src: str, d, warnings) -> None:
+    """Bổ sung 521 cho các tháng file chính chưa có, lấy từ các file *Reconcile*.xlsx khác cùng thư mục
+    (VD: file 'Tháng 12.2025' có 521 của T01–T12/2025). Tháng trùng thì giữ số file chính và đối chiếu."""
+    import glob
+    import os
+    folder = os.path.dirname(os.path.abspath(src))
+    others = sorted(f for f in glob.glob(os.path.join(folder, "*Reconcile*.xlsx"))
+                    if not os.path.basename(f).startswith("~$")
+                    and os.path.abspath(f) != os.path.abspath(src))
+    if d["d521"] is None:
+        d["d521"] = dict(ded={}, months=[], warnings=[])
+    main521 = d["d521"]
+    have511 = {m.label for m in d["months"]}
+    for f in others:
+        name = os.path.basename(f)
+        try:
+            extra = read_521(f, d)
+        except Exception as e:  # file phụ lỗi thì bỏ qua, không làm hỏng báo cáo
+            warnings.append(("CẦN XEM", "", name, f"Không đọc được sheet 521 của file này ({e}).", ""))
+            continue
+        if not extra:
+            continue
+        added = []
+        for lbl in extra["months"]:
+            if lbl not in have511:
+                continue  # tháng ngoài phạm vi doanh thu 511 của file chính (VD: năm 2024)
+            items = {k: v for k, v in extra["ded"].items() if k[1] == lbl}
+            if lbl in main521["months"]:
+                for code in sorted({c for c, _ in items} | {c for c, l in main521["ded"] if l == lbl}):
+                    a = main521["ded"].get((code, lbl), {}).get("total", 0.0)
+                    b = items.get((code, lbl), {}).get("total", 0.0)
+                    if abs(a - b) > 1:
+                        warnings.append(("LỆCH", lbl, f"521 – {code}",
+                                         f"File chính ghi {a:,.0f}, file '{name}' ghi {b:,.0f}. "
+                                         "Báo cáo dùng số của file chính.", ""))
+                continue
+            main521["ded"].update(items)
+            main521["months"].append(lbl)
+            added.append(lbl)
+        warnings += [w for w in extra["warnings"] if w[1] in added or "–" in w[1]]
+        if added:
+            warnings.append(("THÔNG TIN", f"{added[0]}–{added[-1]}", "521",
+                             f"Giảm trừ 521 của {len(added)} tháng này lấy từ file '{name}'.", ""))
+
+
 def find_source(argv) -> str:
     """File nguồn: tham số dòng lệnh, hoặc file mặc định, hoặc file *Reconcile*.xlsx cùng thư mục."""
     import glob
@@ -1184,6 +1270,8 @@ def main(argv):
         d["d521"] = read_521(src, d)
         if d["d521"]:
             warnings += d["d521"]["warnings"]
+        merge_521_from_other_files(src, d, warnings)
+        if d["d521"]["months"]:
             # POS có giảm trừ 521 nhưng không có doanh thu 511 trong tháng
             tot = defaultdict(float)
             for x in d["rows"]:

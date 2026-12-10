@@ -1,12 +1,14 @@
 # Báo cáo tổng thể doanh thu theo nhà hàng (511 – 521 – DT thuần)
 
-**File báo cáo:** `BaoCao_TongThe_511.xlsx` (tạo tự động từ sheet `511` và `521` của `4MFB_Reconcile báo cáo 2026.xlsx`).
+**File báo cáo:** `BaoCao_TongThe_511.xlsx` (tạo tự động từ sheet `511` và `521` của `4MFB_Reconcile báo cáo 2026.xlsx`; giảm trừ 521 năm 2025 bổ sung từ `4MFB_Reconcile báo cáo Tháng 12.2025 _ Hồng.xlsx`).
 
-**DT thuần = Doanh thu 511 − Giảm trừ 521** (Marketing, Nhân sự, Online, hàng trả lại). Sheet 521 chỉ có số từ T12/2025, nên DT thuần chỉ tính từ tháng đó. Đơn vị tính: đồng (VND).
+**DT thuần = Doanh thu 511 − Giảm trừ 521** (Marketing, Nhân sự, Online, hàng trả lại). Đơn vị tính: đồng (VND).
+
+**Nhiều file nguồn:** file chính là `4MFB_Reconcile báo cáo 2026.xlsx`. Các file `*Reconcile*.xlsx` khác trong cùng thư mục được dùng để bổ sung sheet 521 cho những tháng file chính chưa có (hiện là T01–T11/2025). Tháng nào có ở cả hai file thì dùng số file chính và đối chiếu; lệch sẽ báo trong sheet "Kiểm tra dữ liệu". T01–T04/2025 chỉ có số tổng giảm trừ (chưa tách Marketing / Nhân sự) nên xếp vào loại "Chưa tách loại".
 
 | Sheet | Nội dung |
 |---|---|
-| Tổng quan | 3 hàng KPI (511 / 521 / 511 − 521) và 3 bảng theo nhà hàng xếp chồng: 1. Doanh thu 511 (năm, cùng kỳ, tăng trưởng, tỷ trọng, lũy kế), 2. Giảm trừ 521 (tách Marketing / Nhân sự / Online, % 521/511), 3. DT thuần 511 − 521 + biểu đồ |
+| Tổng quan | 3 hàng KPI (511 / 521 / 511 − 521) và 3 bảng theo nhà hàng xếp chồng: 1. Doanh thu 511 (năm, cùng kỳ, tăng trưởng, tỷ trọng, lũy kế), 2. Giảm trừ 521 (tách Marketing / Nhân sự / Online, % 521/511), 3. DT thuần 511 − 521 (năm trước, cùng kỳ, tăng trưởng) + biểu đồ |
 | Theo tháng | Cùng cột tháng, xếp chồng: 1. Doanh thu 511 → 2. Giảm trừ 521 (kèm 521 theo loại) → 3. DT thuần 511 − 521, kèm biểu đồ toàn hệ thống |
 | % Giảm trừ | Tỷ lệ 521 / 511 từng nhà hàng mỗi tháng (tô đỏ ≥ 10%, vàng 6–10%) |
 | Lũy kế | Cộng dồn từ đầu năm và cộng dồn liên tục từ T01/2025 + biểu đồ |
