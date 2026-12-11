@@ -191,6 +191,30 @@ def main():
     lines = lines[lines.key_hd.isin(valid_keys)]
     if extra:
         lines = pd.concat([lines, *extra], ignore_index=True)
+    lines = lines.reset_index(drop=True)
+
+    # ---------- điều chỉnh làm tròn ở cấp dòng mặt hàng ----------
+    # Chênh lệch (CQT - tổng dòng) của từng HĐ dồn vào dòng có doanh số lớn nhất của HĐ
+    # → tổng dòng mặt hàng = CQT cho từng hóa đơn, bảng kê và phụ lục không còn lệch.
+    lines["dc_net"] = 0.0
+    lines["dc_vat"] = 0.0
+    cqt_amt = dc[dc.hop_le].set_index("key")[["cqt_net", "cqt_vat"]]
+    sums = lines.groupby("key_hd")[["net", "vat"]].sum()
+    idx_max = lines.loc[lines.groupby("key_hd")["net"].idxmax()].set_index("key_hd")
+    for k, s in sums.iterrows():
+        dn = cqt_amt.loc[k, "cqt_net"] - s["net"]
+        dv = cqt_amt.loc[k, "cqt_vat"] - s["vat"]
+        if dn == 0 and dv == 0:
+            continue
+        i = lines.index[(lines.key_hd == k) & (lines.net == idx_max.loc[k, "net"])][0]
+        lines.loc[i, "dc_net"] = dn
+        lines.loc[i, "dc_vat"] = dv
+    lines["net0"], lines["vat0"] = lines["net"], lines["vat"]
+    lines["net"] = lines["net"] + lines["dc_net"]
+    lines["vat"] = lines["vat"] + lines["dc_vat"]
+    adj = lines.groupby("key_hd")[["dc_net", "dc_vat"]].sum()
+    dc["dc_net"] = dc.key.map(adj["dc_net"]).fillna(0)
+    dc["dc_vat"] = dc.key.map(adj["dc_vat"]).fillna(0)
 
     # ---------- bảng kê theo hóa đơn x thuế suất ----------
     by = lines.groupby(["key_hd", "ts"]).agg(net=("net", "sum"), vat=("vat", "sum")).reset_index()
@@ -198,9 +222,8 @@ def main():
     for _, r in dc[dc.hop_le].sort_values(["ky_hieu", "so"]).iterrows():
         g = by[by.key_hd == r.key].set_index("ts")
         parts = {ts: [g.loc[ts, "net"], g.loc[ts, "vat"]] for ts in g.index} if len(g) else {8.0: [0, 0]}
-        big = max(parts, key=lambda t: abs(parts[t][0]))
-        parts[big][0] += r.cqt_net - sum(p[0] for p in parts.values())
-        parts[big][1] += r.cqt_vat - sum(p[1] for p in parts.values())
+        assert abs(sum(p[0] for p in parts.values()) - r.cqt_net) < 0.5, r.key
+        assert abs(sum(p[1] for p in parts.values()) - r.cqt_vat) < 0.5, r.key
         for ts in sorted(parts):
             bkrows.append(dict(key=r.key, ky_hieu=r.ky_hieu, so=r.so, ngay=r.ngay, ten=r.ten, mst=r.mst,
                                ts=ts, net=parts[ts][0], vat=parts[ts][1], trang_thai=r.trang_thai,
@@ -214,7 +237,7 @@ def main():
     pl = l8.groupby("Mặt hàng").agg(net=("net", "sum")).reset_index()
     pl = pl[pl.net != 0].sort_values("Mặt hàng", key=lambda s: s.str.upper()).reset_index(drop=True)
     resid = tong8["net"] - pl.net.sum()
-    pl.loc[pl.net.idxmax(), "net"] += resid
+    assert abs(resid) < 0.5, resid
     pl["ts_qd"] = 10
     pl["ts_giam"] = 8
     pl["giam"] = (pl.net * 0.02).round().astype("int64")
@@ -224,7 +247,7 @@ def main():
 
     # ---------- xuất Excel ----------
     out = os.path.join(D, f"KetQua_VAT_T{ky}.xlsx")
-    write_excel(out, ky, cqt, inv, bk, dc, bkb, pl, sai_ts, tong8, tong10, resid)
+    write_excel(out, ky, cqt, inv, bk, dc, bkb, pl, sai_ts, tong8, tong10, resid, lines)
     print("Đã tạo:", out)
     print(f"  Bảng kê: {bkb.key.nunique()} HĐ | Doanh thu chưa thuế {bkb.net.sum():,.0f} | Thuế {bkb.vat.sum():,.0f}")
     print(f"  Phụ lục II: {len(pl)} mặt hàng | Giá trị {pl.net.sum():,.0f} | Thuế được giảm {pl.giam.sum():,.0f}")
@@ -268,8 +291,12 @@ def put(ws, row, vals, fmt=None, bold=False, fill=None):
             c.fill = fill
 
 
-def write_excel(out, ky, cqt, inv, bk, dc, bkb, pl, sai_ts, tong8, tong10, resid):
+def write_excel(out, ky, cqt, inv, bk, dc, bkb, pl, sai_ts, tong8, tong10, resid, lines):
     wb = Workbook()
+    adjs = lines.groupby("key_hd")[["net", "vat"]].sum()
+    dc = dc.copy()
+    dc["bk2_net"] = dc.key.map(adjs["net"])
+    dc["bk2_vat"] = dc.key.map(adjs["vat"])
     thang, nam = ky.split(".")
 
     # ---- 1. Tổng hợp
@@ -290,7 +317,12 @@ def write_excel(out, ky, cqt, inv, bk, dc, bkb, pl, sai_ts, tong8, tong10, resid
          "Gồm cả HĐ gốc đã bị thay thế mà HĐ thay thế chưa phát sinh trong kỳ"),
         ("BangKe (phần mềm kế toán)", bk.key.nunique(), bk.net.sum(), bk.vat.sum(), ""),
         ("Chênh lệch BangKe - CQT hợp lệ", "", bk.net.sum() - hl.cqt_net.sum(), bk.vat.sum() - hl.cqt_vat.sum(),
-         "Chi tiết ở sheet ChenhLech"),
+         "Lệch do làm tròn khi phân bổ chiết khấu xuống từng dòng + HĐ thay thế ghi sai"),
+        ("Điều chỉnh làm tròn (dồn vào dòng lớn nhất từng HĐ)", int(((dc.dc_net != 0) | (dc.dc_vat != 0)).sum()), dc.dc_net.sum(), dc.dc_vat.sum(),
+         "Chi tiết từng dòng ở sheet BangKe_ChiTiet_DaDC (cột Điều chỉnh)"),
+        ("BangKe SAU ĐIỀU CHỈNH", int(dc.bk2_net.notna().sum()), lines.net.sum(), lines.vat.sum(), ""),
+        ("Chênh lệch BangKe sau điều chỉnh - CQT hợp lệ", "", lines.net.sum() - hl.cqt_net.sum(),
+         lines.vat.sum() - hl.cqt_vat.sum(), "Phải = 0"),
     ]
     for d in data:
         r += 1; put(ws, r, d, {3: NUM, 4: NUM})
@@ -318,11 +350,6 @@ def write_excel(out, ky, cqt, inv, bk, dc, bkb, pl, sai_ts, tong8, tong10, resid
         put(ws, r, (x.key, "Lưu ý", x.net, x.vat,
                     f"Dòng '{x['Mặt hàng']}' ghi thuế suất {x.ts_nhan:.0f}% nhưng tiền thuế tương ứng {x.ts:.0f}% "
                     f"→ bảng kê/phụ lục tính theo {x.ts:.0f}%"), {3: NUM, 4: NUM}, fill=YEL)
-    if abs(resid) > 0:
-        r += 1
-        put(ws, r, ("Phụ lục II", "Làm tròn", resid, None,
-                    f"Tổng dòng mặt hàng 8% lệch {resid:,.0f}đ so với bảng kê (làm tròn phân bổ CK) - đã dồn vào mặt hàng lớn nhất"),
-            {3: NUM})
     for row in ws.iter_rows(min_row=5):
         for c in row:
             c.alignment = Alignment(wrap_text=True, vertical="top")
@@ -331,28 +358,35 @@ def write_excel(out, ky, cqt, inv, bk, dc, bkb, pl, sai_ts, tong8, tong10, resid
     ws = wb.create_sheet("DoiChieu")
     cols = ["Ký hiệu", "Số HĐ", "Ngày", "MST người mua", "Tên người mua", "Trạng thái CQT",
             "CQT - Tiền hàng", "CQT - Thuế", "Invoice - Tiền hàng", "Invoice - Thuế",
-            "BangKe - Tiền hàng", "BangKe - Thuế", "Lệch BK-CQT tiền hàng", "Lệch BK-CQT thuế",
+            "BangKe gốc - Tiền hàng", "BangKe gốc - Thuế", "Lệch BK gốc-CQT tiền hàng", "Lệch BK gốc-CQT thuế",
+            "Điều chỉnh tiền hàng", "Điều chỉnh thuế", "BK sau ĐC - Tiền hàng", "BK sau ĐC - Thuế",
+            "Lệch sau ĐC tiền hàng", "Lệch sau ĐC thuế",
             "Thay thế / điều chỉnh", "Kết quả", "Ghi chú"]
-    hdr(ws, 1, cols, [9, 8, 11, 15, 35, 20, 14, 12, 14, 12, 14, 12, 11, 11, 40, 10, 60])
-    fm = {i: NUM for i in range(7, 15)}; fm[3] = "dd/mm/yyyy"
-    for i, x in enumerate(dc.itertuples(), 2):
+    W = [9, 8, 11, 15, 35, 20, 14, 12, 14, 12, 14, 12, 11, 11, 11, 11, 14, 12, 11, 11, 40, 10, 60]
+    hdr(ws, 1, cols, W)
+    fm = {i: NUM for i in range(7, 21)}; fm[3] = "dd/mm/yyyy"
+
+    def rowvals(x):
         dn = (x.bk_net - x.cqt_net) if pd.notna(x.bk_net) and pd.notna(x.cqt_net) else None
         dv = (x.bk_vat - x.cqt_vat) if pd.notna(x.bk_vat) and pd.notna(x.cqt_vat) else None
-        put(ws, i, (x.ky_hieu, x.so, x.ngay, x.mst, x.ten, x.trang_thai, x.cqt_net, x.cqt_vat, x.inv_net,
-                    x.inv_vat, x.bk_net, x.bk_vat, dn, dv, x.tt_dc, x.ket_qua, x.ghi_chu), fm,
+        hl_ = x.hop_le
+        a_n = (x.bk2_net - x.cqt_net) if hl_ and pd.notna(x.bk2_net) else None
+        a_v = (x.bk2_vat - x.cqt_vat) if hl_ and pd.notna(x.bk2_vat) else None
+        return (x.ky_hieu, x.so, x.ngay, x.mst, x.ten, x.trang_thai, x.cqt_net, x.cqt_vat, x.inv_net,
+                x.inv_vat, x.bk_net, x.bk_vat, dn, dv, x.dc_net if hl_ else None, x.dc_vat if hl_ else None,
+                x.bk2_net, x.bk2_vat, a_n, a_v, x.tt_dc, x.ket_qua, x.ghi_chu)
+    for i, x in enumerate(dc.itertuples(), 2):
+        put(ws, i, rowvals(x), fm,
             fill=RED if x.ket_qua == "Lỗi" else (YEL if x.ket_qua == "Lưu ý" else None))
     ws.freeze_panes = "C2"; ws.auto_filter.ref = ws.dimensions
 
     # ---- 3. Chênh lệch
     ws = wb.create_sheet("ChenhLech")
-    hdr(ws, 1, cols, [9, 8, 11, 15, 35, 20, 14, 12, 14, 12, 14, 12, 11, 11, 40, 10, 60])
+    hdr(ws, 1, cols, W)
     i = 1
     for x in dc[dc.ket_qua != "Khớp"].itertuples():
         i += 1
-        dn = (x.bk_net - x.cqt_net) if pd.notna(x.bk_net) and pd.notna(x.cqt_net) else None
-        dv = (x.bk_vat - x.cqt_vat) if pd.notna(x.bk_vat) and pd.notna(x.cqt_vat) else None
-        put(ws, i, (x.ky_hieu, x.so, x.ngay, x.mst, x.ten, x.trang_thai, x.cqt_net, x.cqt_vat, x.inv_net,
-                    x.inv_vat, x.bk_net, x.bk_vat, dn, dv, x.tt_dc, x.ket_qua, x.ghi_chu), fm,
+        put(ws, i, rowvals(x), fm,
             fill=RED if x.ket_qua == "Lỗi" else (YEL if x.ket_qua == "Lưu ý" else None))
     ws.freeze_panes = "C2"; ws.auto_filter.ref = ws.dimensions
 
@@ -417,6 +451,34 @@ def write_excel(out, ky, cqt, inv, bk, dc, bkb, pl, sai_ts, tong8, tong10, resid
         put(ws, i, (x.key, x._4, x._10, x.net, f"{x.ts_nhan:.0f}%", x.vat, f"{x.ts:.0f}%",
                     "Nhãn thuế suất trên BangKe không khớp tiền thuế - kiểm tra lại hóa đơn"),
             {4: NUM, 6: NUM, 2: "dd/mm/yyyy"})
+
+    # ---- 7. Bảng kê chi tiết mặt hàng đã điều chỉnh (khớp CQT từng HĐ)
+    ws = wb.create_sheet("BangKe_ChiTiet_DaDC")
+    hdr(ws, 1, ["Ký hiệu mẫu HĐ", "Ký hiệu HĐ", "Số hóa đơn", "Ngày hóa đơn", "Tên người mua", "MST người mua",
+                "Mặt hàng", "Doanh số gốc", "Thuế GTGT gốc", "Điều chỉnh doanh số", "Điều chỉnh thuế",
+                "Doanh số bán chưa có thuế GTGT", "Thuế suất", "Thuế GTGT", "Ghi chú"],
+        [8, 9, 9, 11, 35, 15, 35, 14, 12, 11, 11, 16, 8, 13, 40])
+    L = lines.rename(columns={"Ngày hóa đơn": "ngay_hd", "Tên người mua": "ten_mua",
+                              "Mã số thuế người mua": "mst_mua", "Mặt hàng": "mat_hang"})
+    L["ky"] = L.key_hd.str.split("-").str[0]
+    L["so"] = L.key_hd.str.split("-").str[1].astype(int)
+    L = L.sort_values(["ky", "so"], kind="stable")
+    fm7 = {4: "dd/mm/yyyy", 8: NUM, 9: NUM, 10: NUM, 11: NUM, 12: NUM, 14: NUM}
+    for i, x in enumerate(L.itertuples(), 2):
+        note = []
+        if x.key_hd != x.key:
+            note.append(f"Dòng lấy từ HĐ {x.key} (bị thay thế)")
+        if x.ts != x.ts_nhan:
+            note.append(f"Nhãn gốc {x.ts_nhan:.0f}% → theo tiền thuế {x.ts:.0f}%")
+        if x.dc_net or x.dc_vat:
+            note.append("Dòng nhận chênh lệch làm tròn của HĐ")
+        put(ws, i, ("1", x.ky, x.so, x.ngay_hd, x.ten_mua, x.mst_mua, x.mat_hang, x.net0, x.vat0,
+                    x.dc_net or None, x.dc_vat or None, x.net, f"{x.ts:.0f}%", x.vat, "; ".join(note)), fm7,
+            fill=YEL if note else None)
+    n = len(L) + 2
+    put(ws, n, ("Tổng cộng", None, None, None, None, None, None, L.net0.sum(), L.vat0.sum(), L.dc_net.sum(),
+                L.dc_vat.sum(), L.net.sum(), None, L.vat.sum(), None), fm7, bold=True, fill=HFILL)
+    ws.freeze_panes = "A2"; ws.auto_filter.ref = f"A1:O{n-1}"
 
     wb.save(out)
 
