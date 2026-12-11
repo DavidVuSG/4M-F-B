@@ -1044,7 +1044,7 @@ def tao_import(ky, path):
             bh.append(r)
         else:
             r = [None] * len(HDR_XK)
-            vals = dict(A=dm.loai_xk, B=nd, C=nd, J=ln['ma_misa'], K=ln['ten'], L=ln['dvt_misa'], M=ln['sl'], N=ln['dg'],
+            vals = dict(A=dm.loai_xk, B=nd, C=nd, I=ln['bill'], J=ln['ma_misa'],   # I: Số chứng từ kèm theo = mã bill (1.8) K=ln['ten'], L=ln['dvt_misa'], M=ln['sl'], N=ln['dg'],
                         O=ln['tien'], U=pos['Đơn vị'], V=ln['kho'], W=ln['tkgv'], X=ln['tkkho'],
                         Y=ky.pxk[ln['bill']] + dm.duoi_xk, Z=f"Xuất kho bán {ln['type']} của chứng từ  {ln['bill']}",
                         AA=ln['thcp'], AB=ln['mtk'])
