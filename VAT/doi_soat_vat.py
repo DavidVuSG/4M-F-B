@@ -74,8 +74,21 @@ def load():
 
 def main():
     cqt, inv, bk, title = load()
-    m = re.search(r"(\d+)\D+(\d{4})", str(title))
-    ky = f"{int(m.group(1)):02d}.{m.group(2)}" if m else "KY"
+    # ---------- kiểm tra 3 file cùng kỳ ----------
+    def thang(s):
+        s = pd.to_datetime(s, errors="coerce").dropna()
+        return sorted(s.dt.strftime("%m.%Y").unique())
+    ky_cqt = thang(cqt["Ngày"])
+    ky_inv = thang(inv["Ngày HĐ"])
+    ky_bk = thang(bk["Ngày hóa đơn"])
+    if not (ky_cqt == ky_inv == ky_bk) or len(ky_cqt) != 1:
+        print("LỖI: 3 file đầu vào không cùng kỳ (tháng.năm theo ngày hóa đơn):")
+        print(f"  SoCQT.xlsx   : {', '.join(ky_cqt) or '(trống)'}")
+        print(f"  Invoice.xlsx : {', '.join(ky_inv) or '(trống)'}")
+        print(f"  BangKe.xlsx  : {', '.join(ky_bk) or '(trống)'}   [{title}]")
+        print("→ Tải lại cả 3 file của cùng một tháng rồi chạy lại.")
+        return 1
+    ky = ky_cqt[0]
 
     # ---------- map thay thế ----------
     thay_the = {}  # key HĐ thay thế -> key HĐ bị thay thế
@@ -221,9 +234,14 @@ def main():
     bkrows = []
     for _, r in dc[dc.hop_le].sort_values(["ky_hieu", "so"]).iterrows():
         g = by[by.key_hd == r.key].set_index("ts")
-        parts = {ts: [g.loc[ts, "net"], g.loc[ts, "vat"]] for ts in g.index} if len(g) else {8.0: [0, 0]}
-        assert abs(sum(p[0] for p in parts.values()) - r.cqt_net) < 0.5, r.key
-        assert abs(sum(p[1] for p in parts.values()) - r.cqt_vat) < 0.5, r.key
+        if len(g):
+            parts = {ts: [g.loc[ts, "net"], g.loc[ts, "vat"]] for ts in g.index}
+            assert abs(sum(p[0] for p in parts.values()) - r.cqt_net) < 0.5, r.key
+            assert abs(sum(p[1] for p in parts.values()) - r.cqt_vat) < 0.5, r.key
+        else:
+            # HĐ không có dòng mặt hàng trên BangKe: lấy số CQT, thuế suất suy từ tỷ lệ thuế/tiền hàng
+            ts = 10.0 if r.cqt_net and abs(r.cqt_vat - r.cqt_net * 0.10) < abs(r.cqt_vat - r.cqt_net * 0.08) else 8.0
+            parts = {ts: [r.cqt_net, r.cqt_vat]}
         for ts in sorted(parts):
             bkrows.append(dict(key=r.key, ky_hieu=r.ky_hieu, so=r.so, ngay=r.ngay, ten=r.ten, mst=r.mst,
                                ts=ts, net=parts[ts][0], vat=parts[ts][1], trang_thai=r.trang_thai,
@@ -237,7 +255,11 @@ def main():
     pl = l8.groupby("Mặt hàng").agg(net=("net", "sum")).reset_index()
     pl = pl[pl.net != 0].sort_values("Mặt hàng", key=lambda s: s.str.upper()).reset_index(drop=True)
     resid = tong8["net"] - pl.net.sum()
-    assert abs(resid) < 0.5, resid
+    if abs(resid) >= 0.5:
+        # phần 8% của các HĐ thiếu chi tiết mặt hàng trên BangKe → dòng riêng để người dùng xử lý
+        pl = pd.concat([pl, pd.DataFrame([{"Mặt hàng": "(HĐ THIẾU CHI TIẾT MẶT HÀNG TRÊN BANGKE - xem TongHop)",
+                                            "net": resid}])], ignore_index=True)
+        print(f"  CẢNH BÁO: {resid:,.0f}đ doanh thu 8% thuộc HĐ không có chi tiết mặt hàng trên BangKe")
     pl["ts_qd"] = 10
     pl["ts_giam"] = 8
     pl["giam"] = (pl.net * 0.02).round().astype("int64")
