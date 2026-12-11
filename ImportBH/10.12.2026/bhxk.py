@@ -24,7 +24,7 @@ try:
 except ImportError:
     print('Thiếu thư viện openpyxl. Chạy: pip install openpyxl'); sys.exit(1)
 
-PHIEN_BAN = '1.7 (09/12/2026)'
+PHIEN_BAN = '1.8 (11/12/2026)'
 FILE_SO = 'SoPXK_da_dung.json'
 FILE_DM = 'DanhMuc_BHXK.xlsx'
 FILE_KQ = 'KetQua_BHXK.xlsx'
@@ -912,6 +912,13 @@ def lich_su(thu_muc):
             pass
     return out
 
+def ngay_ky(j):
+    """Ngày cuối của kỳ ghi trong json ('09/12/2026' hoặc '01/12/2026 - 05/12/2026')."""
+    ds = re.findall(r'(\d{1,2})/(\d{1,2})/(\d{4})', str(j.get('ky', '')))
+    if not ds: return None
+    try: return max(datetime.date(int(y), int(m), int(d)) for d, m, y in ds)
+    except ValueError: return None
+
 def hoi_pxk(thu_muc, ky, dm, tham_so):
     hs = lich_su(thu_muc)
     here = os.path.join(os.path.abspath(thu_muc), FILE_SO)
@@ -921,8 +928,16 @@ def hoi_pxk(thu_muc, ky, dm, tham_so):
     if cung:
         goi_y, ly_do = cung[0]['dau'], 'chạy lại cùng kỳ - giữ số cũ'
     elif khac:
-        j = max(khac, key=lambda x: x.get('cuoi', 0))
+        # Từ 1.8: gợi ý theo KỲ GẦN NHẤT trước kỳ đang chạy (không theo số PXK lớn nhất) - tránh 1 kỳ
+        # nhập nhầm số (vd 07/12/2026 dùng 182924-183059 trong khi dải đúng là ~11xxx) kéo gợi ý sai mãi.
+        hom_nay = max((ln['ngay'] for ln in ky.lines if ln['ngay']), default=None)
+        truoc = [j for j in khac if ngay_ky(j) and (hom_nay is None or ngay_ky(j) < hom_nay)]
+        j = max(truoc or khac, key=lambda x: (ngay_ky(x) or datetime.date.min, x.get('cuoi', 0)))
         goi_y, ly_do = j['cuoi'] + 1, f"số cuối kỳ {j.get('ky', '?')} là {dm.tien_to}{j['cuoi']:0{dm.so_chu_so}d} + 1"
+        lon = max(khac, key=lambda x: x.get('cuoi', 0))
+        if lon is not j and lon.get('cuoi', 0) > j['cuoi']:
+            ly_do += (f"; lưu ý kỳ {lon.get('ky', '?')} ghi số lớn hơn "
+                      f"({dm.tien_to}{lon['dau']:0{dm.so_chu_so}d}-{dm.tien_to}{lon['cuoi']:0{dm.so_chu_so}d}) - kiểm tra lại kỳ đó")
     else:
         goi_y, ly_do = None, ''
     if tham_so is not None:
