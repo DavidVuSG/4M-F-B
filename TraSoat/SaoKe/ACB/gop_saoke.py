@@ -5,7 +5,8 @@ Cach dung: bo cac file sao ke tai tu ACB (ten co dang <STK>_SAOKE_TK_<tu>-<den>.
   - Doc tat ca file sao ke, bo dong trung (cung STK + So GD).
   - Kiem tra tong rut / tong gui tung file so voi dong tong tren dau sao ke.
   - Dien cot Hinh thuc | POS | Bill | Ghi chu y nhu VBA cu.
-  - Neu da co ACB.xlsx: dong nao da co (cung STK + So GD) GIU NGUYEN 4 cot ban da sua; chi dong moi duoc dien tu dong.
+  - Neu da co ACB.xlsx: dong nao da co (cung STK + So GD) GIU NGUYEN 4 cot ban da sua; chi dong moi duoc dien tu dong
+    (rieng dong cu con "CK khong co ma Bill" ma nay tu nhan duoc thi dien lai).
   - Ghi ACB.xlsx cung dang file cu (dong 1 SUBTOTAL, dong 2 tieu de, du lieu tu dong 3) -> doi_chieu.py doc nhu cu.
 """
 import glob
@@ -85,16 +86,24 @@ def co_tu(sn, tu):
 
 
 def la_dttm(sn):
-    if any(co_tu(sn, k) for k in ("NOP", "NOPK", "NTDT", "NDT", "DTTM", "DTHU", "DOANH THU", "TIEN MAT")):
+    # GNT = giao nop tien; DTTTM = POS go nham DTTM -> deu la DTTM
+    if any(co_tu(sn, k) for k in ("NOP", "NOPK", "NTDT", "NDT", "DTTM", "DTTTM", "GNT", "DTHU", "DOANH THU",
+                                  "TIEN MAT")):
         return True
     return any(re.match(r"^DT\d", t) for t in sn.split())
 
 
 def tim_ma_bill(s):
-    out = []
-    for m in re.finditer(r"(?<![A-Z0-9])P\d{7}(?![A-Z0-9])", s.upper()):
+    u, out = s.upper(), []
+    for m in re.finditer(r"(?<![A-Z0-9])P\d{7}(?![A-Z0-9])", u):
         if m.group(0) not in out:
             out.append(m.group(0))
+    if not out:
+        # CK qua MOMO: ma GD MOMO dinh lien ma bill va chu phia sau, vd
+        # "161835677082P1030609CHUYEN TIEN..." -> P1030609
+        for m in re.finditer(r"(?<![A-Z0-9])\d{9,15}(P\d{7})(?!\d)", u):
+            if m.group(1) not in out:
+                out.append(m.group(1))
     return out
 
 
@@ -255,10 +264,14 @@ def main():
     auto = phan_loai(rows, stk_pos)
     out = os.path.join(thu_muc, "ACB.xlsx")
     cu = doc_acb_cu(out)
-    cot4, moi = [], []
+    cot4, moi, capnhat = [], [], 0
     for x, a in zip(rows, auto):
         k = (x["STK"], x["SoGD"])
-        cot4.append(cu.get(k, a))
+        c = cu.get(k, a)
+        if k in cu and not c[2] and "CK khong co ma Bill" in c[3] and "CK khong co ma Bill" not in a[3]:
+            c = a  # dong cu con cho dien Bill, nay tu nhan duoc (Bill dinh chu MOMO / GNT) -> dien lai
+            capnhat += 1
+        cot4.append(c)
         moi.append(k not in cu)
     try:
         ghi_acb(out, rows, cot4, moi)
@@ -268,6 +281,8 @@ def main():
     can_dien = sum(1 for c in cot4 if "CK khong co ma Bill" in c[3] and not c[2])
     print()
     print(f"-> ACB.xlsx: {len(rows)} dòng ({sum(moi)} dòng mới, {len(rows) - sum(moi)} dòng giữ nguyên từ file cũ)")
+    if capnhat:
+        print(f"   {capnhat} dòng cũ đang chờ điền Bill nay tự nhận được (Bill dính chữ MOMO / GNT) -> đã điền lại.")
     if can_dien:
         print(f"   {can_dien} dòng CK không có mã bill (tô vàng) — điền cột Bill trước khi chạy đối chiếu.")
     if loi:
