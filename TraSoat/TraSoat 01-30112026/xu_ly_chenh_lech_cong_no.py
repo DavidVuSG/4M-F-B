@@ -8,9 +8,10 @@ Dau vao (trong thu muc):
 
 Quy tac (giong cach lam quy 2 - SoNVK.xlsx):
   - Chung tu ghi No 131 (bill/hoa don, UNC hoan tien...) con phai thu > 0 va <= NGUONG:
-        thu thieu le  ->  No 8111 / Co 131   (khoan muc POSxxx_08.9 - Chi phi bang tien khac)
+        thu thieu le  ->  No 8111 / Co 131   
   - Chung tu thu (NTTK/PT...) con du chua doi tru (con phai thu < 0) va |x| <= NGUONG:
-        thu du le     ->  No 131 / Co 711    (khoan muc POSxxx_11 - Thu tien ban hang)
+        thu du le     ->  No 131 / Co 711    
+  - Tao 2 chung tu NVK: 1 thu du, 1 thu thieu (khong chia POS), khoan muc HOS_22.
   - Chenh lech > NGUONG: KHONG dua vao import, liet ke de xem xet.
   - Chung tu sau thang xu ly (vd 01/12) bo qua.
 
@@ -49,6 +50,7 @@ ACC = '_(* #,##0_);_(* \\(#,##0\\);_(* "-"??_);_(@_)'
 VANG = PatternFill('solid', fgColor='FFFFFF00')
 XAM = PatternFill('solid', fgColor='FFD9E1F2')
 BILL_RE = re.compile(r'^P\d{7}$')
+KHOAN_MUC = 'HOS_22'   # ma khoan muc chi phi cho moi dong NVK chenh lech
 
 
 def tim_file(thu_muc, mau):
@@ -150,23 +152,27 @@ def main():
     le = cl[cl['|Lệch|'] <= nguong].sort_values(['POS', 'Hướng', 'Ngày hạch toán', 'Số chứng từ'])
     lon = cl[cl['|Lệch|'] > nguong].sort_values(['POS', 'Ngày hạch toán'])
 
-    # ---- Tao dong NVK: moi POS x huong 1 so chung tu
+    # ---- Tao dong NVK: 2 chung tu (thu du, thu thieu), khong chia theo POS.
+    # Moi dong van giu ma doi tuong KH_LEPxx de doi tru 131 dung khach.
     rows, so_ct = [], so
-    for (pos, huong), g in le.groupby(['POS', 'Hướng'], sort=True):
+    for huong in ['Thu dư', 'Thu thiếu']:
+        g = le[le['Hướng'] == huong].sort_values(['Ngày hạch toán', 'POS', 'Số chứng từ'])
+        if g.empty:
+            continue
         sct = f'NVK{yymm}/{so_ct:02d}'
         so_ct += 1
-        kh, n = g['KH'].iat[0], pos[-1]
         for _, r in g.iterrows():
-            v = int(r['|Lệch|'])
+            v, kh = int(r['|Lệch|']), r['KH']
             if huong == 'Thu thiếu':
-                tk_no, tk_co, km = '8111', '131', f'{pos}_08.9'
-                dg = f'Chênh lệch thanh toán tiền bán hàng {pos} tháng {m:02d}/{y} (thu thiếu lẻ)'
+                tk_no, tk_co = '8111', '131'
+                dg = f'Chênh lệch thanh toán tiền bán hàng tháng {m:02d}/{y} (thu thiếu lẻ)'
                 dght = f'{r["Số chứng từ"]} ngày {r["Ngày hạch toán"]:%d/%m} thu thiếu {v}đ'
             else:
-                tk_no, tk_co, km = '131', '711', f'{pos}_11'
-                dg = f'Chênh lệch thanh toán tiền bán hàng {pos} tháng {m:02d}/{y} (thu dư lẻ)'
+                tk_no, tk_co = '131', '711'
+                dg = f'Chênh lệch thanh toán tiền bán hàng tháng {m:02d}/{y} (thu dư lẻ)'
                 dght = f'{r["Số chứng từ"]} ngày {r["Ngày hạch toán"]:%d/%m} thu dư {v}đ'
-            rows.append([ngay, ngay, sct, pos, kh, kh, tk_no, tk_co, v, dg, dght, km, pos, 'Khác'])
+            rows.append([ngay, ngay, sct, None, kh, kh, tk_no, tk_co, v, dg, dght,
+                         KHOAN_MUC, None, 'Khác'])
 
     # ---- Tong hop kiem tra theo POS
     th_bill = th[th['Loại CT'] == 'Bill']
