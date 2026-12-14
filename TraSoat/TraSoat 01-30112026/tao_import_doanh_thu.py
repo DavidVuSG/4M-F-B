@@ -8,8 +8,9 @@ Phieu giong file import 20-27/11 (1 dong / phieu, POS x ngay):
   Lai ACB  : dong LAI NHAP VON -> NTTK/ACB/yymm/00N              ngay hieu luc   No 11212.Px / Co 515
   PCTM     : ACB Hinh thuc DTTM (POS nop tien mat)               ngay hieu luc   No 11212.Px / Co 11112.Px
   PTTM     : tien mat KAS (sheet Tien mat cua doi soat)          ngay ban        No 11112.Px / Co 131
-  NTTK SMP : moi dong "SMP THANH TOAN" ve ACB, chia POS theo SMP.xlsx   ngay hieu luc  No 11213.Px / Co 131
-  CTNB SMP : cung dot SMP                                        ngay hieu luc   No 11212.P1 / Co 11213.Px
+  NTTK SMP : GD the thanh cong SMP.xlsx, POS x ngay MO bill (nhu PTTM)  ngay ban     No 11213.Px / Co 131
+             (quet the = da thu tien, giong cam tien mat; khong cho SmartPay tra ve ACB)
+  CTNB SMP : moi dong "SMP THANH TOAN" ve ACB, chia POS theo SMP.xlsx   ngay hieu luc  No 11212.P1 / Co 11213.Px
 """
 import os
 import re
@@ -169,7 +170,23 @@ def main():
     mo = pd.to_datetime(bk["Giờ vào"].astype(str).str.extract(r"(\d{2}/\d{2}/\d{4})")[0], format="%d/%m/%Y")
     bk["NgayMo"] = mo.fillna(bk["NgayKAS"])
     pt = bk[bk["NgayMo"].between(tu, den) & (bk["TM"] > 0)].groupby(["NgayMo", "POS"])["TM"].sum()
-    # SMP: moi dot SMP THANH TOAN ve ACB (ngay hieu luc) chia POS theo ngay quyet toan SMP.xlsx
+    # NTTK SMP theo NGAY BAN = ngay mo bill (giong PTTM): quet the la da thu tien, khong cho SmartPay tra ve ACB.
+    # GD khong gan duoc bill KAS (ma bill go sai...) -> ngay kinh doanh cua gio GD, POS theo ma chi nhanh SMP
+    sk = kq["s"][kq["s"]["OK"]].copy()
+    mo_bill = bk.drop_duplicates("Bill").set_index("Bill")["NgayMo"]
+    co_bill = sk["Code"].isin(mo_bill.index)
+    sk["NgayBan"] = sk["Code"].map(mo_bill).fillna((sk["GD"] - timedelta(hours=ds.GIO_CHOT)).dt.normalize())
+    sk["P"] = sk["Code"].where(co_bill).str[:2].fillna(sk["POS"])
+    sk = sk[sk["NgayBan"].between(tu, den)]
+    for _, r in sk[sk["P"].isna()].iterrows():
+        bo_qua.append(("NTTK SMP", r["NgayBan"], r["Tien"], f"GD SMP dòng {r['Dong']} ({r['Mô tả']}) không rõ POS "
+                                                            f"(mã chi nhánh {r['CN']}) → sửa Mô tả trong SMP.xlsx"))
+    for _, r in sk[~co_bill.reindex(sk.index) & sk["P"].notna()].iterrows():
+        bo_qua.append(("NTTK SMP", r["NgayBan"], 0, f"(vẫn import) GD SMP dòng {r['Dong']} mô tả '{r['Mô tả']}' "
+                                                    f"{ds.vnd(r['Tien'])} không khớp bill KAS → tính {r['P']} ngày "
+                                                    f"{r['NgayBan']:%d/%m} theo giờ GD"))
+    smp_ban = sk[sk["P"].notna()].groupby(["NgayBan", "P"])["Tien"].sum()
+    # CTNB SMP: moi dot SMP THANH TOAN ve ACB (ngay hieu luc) chia POS theo ngay quyet toan SMP.xlsx
     smp = [(r, p, du) for r, p, du in chia_smp(a, kq["s"]) if tu <= r["HL"] <= den]
     # 1 ngay co the ve 2 dot (16/11) -> cong lai theo HL x POS
     sm_g = pd.DataFrame([(r["HL"], pos, v) for r, p, _ in smp for pos, v in p.items()],
@@ -183,8 +200,13 @@ def main():
     ck_ngay = loc("NTTK_ACB", "NTTK ACB", ngay(ck))
     pc_ngay = loc("PC", "PCTM", ngay(dt_g))
     pt_ngay = loc("PT", "PTTM", ngay(pt))
-    smp_ngay = loc("NTTK_SMP", "NTTK SMP", ngay(sm_g))
-    ct_ngay = {d for d in smp_ngay if d not in da_co["CTNB_SMP"]}
+    smp_ngay = loc("NTTK_SMP", "NTTK SMP", ngay(smp_ban))
+    ct_ngay = set()
+    for d, v in ngay(sm_g).items():
+        if d in da_co["CTNB_SMP"]:
+            bo_qua.append(("CTNB SMP", d, v, "Ngày này đã có CTNB SMP trên MISA (theo file sổ) → không tạo lại"))
+        else:
+            ct_ngay.add(d)
     so = chon_so({"NTTK_ACB": ck_ngay, "PC": pc_ngay, "PT": pt_ngay, "NTTK_SMP": smp_ngay, "CTNB_SMP": ct_ngay},
                  misa, so_cli)
 
@@ -226,10 +248,10 @@ def main():
     luu(wb, out[-1])
 
     # ---- 2. NTTK SMP + CTNB SMP
-    if len(sm_g):
+    if len(smp_ngay) or len(ct_ngay):
         rows, rows_ct = [], []
         p1 = M.loc["P1"]
-        for (d, p), v in sm_g.items():
+        for (d, p), v in smp_ban.items():
             if d not in smp_ngay:
                 continue
             m, ng = M.loc[p], vn(d)
@@ -237,18 +259,26 @@ def main():
             rows.append([(d, "dd/mm/yyyy"), (d, DMY), (f"NTTK/SMP/{ma_pos(p)}/{d:%y%m}/{so['NTTK_SMP'][d]}", "@"),
                          (m["DV"], "@"), (m["KH"], "@"), (m["KM"], "@"), (m["TKSMP"], "@"), (131, "@"), (int(v), ACC),
                          (dg, None), (dg, None), (m["KH"], "@"), (m["DV"], "@"), (m["NOPSMP"], "@"), (LY_DO_THU, None)])
-            if d in ct_ngay:
-                ly = f"SmartPay chuyển tiền ngày  {d:%d/%m/%Y}"
-                rows_ct.append([(d, DMY), (d, DMY), (int(v), "#,##0"),
-                                (f"CTNB/SMP/{d:%y%m}/{so['CTNB_SMP'][d]:02d}", None), (m["TKSMP"], None),
-                                (m["DV"], None), (ly, None), (ly, None), (m["KMNOP"], "@"), (m["NOPSMP"], "@"),
-                                (str(p1["STK"]), "@"), (p1["TKCK"], "@"), (m["DV"], "@")])
+        for (d, p), v in sm_g.items():
+            if d not in ct_ngay:
+                continue
+            m = M.loc[p]
+            ly = f"SmartPay chuyển tiền ngày  {d:%d/%m/%Y}"
+            rows_ct.append([(d, DMY), (d, DMY), (int(v), "#,##0"),
+                            (f"CTNB/SMP/{d:%y%m}/{so['CTNB_SMP'][d]:02d}", None), (m["TKSMP"], None),
+                            (m["DV"], None), (ly, None), (ly, None), (m["KMNOP"], "@"), (m["NOPSMP"], "@"),
+                            (str(p1["STK"]), "@"), (p1["TKCK"], "@"), (m["DV"], "@")])
+        # doi chieu NTTK SMP voi tien SMP doi soat gan cho bill KAS (cung ngay mo bill)
+        smp_bill = bk.groupby("NgayMo")["SMP"].sum()
         for d in sorted(smp_ngay):
+            g = smp_ban[smp_ban.index.get_level_values(0) == d]
+            kt.append(("NTTK SMP", d, len(g), int(g.sum()), "SMP đã gán bill KAS (ngày mở bill)",
+                       int(smp_bill.get(d, 0)), None, f"số /{so['NTTK_SMP'][d]}; ngày bán = ngày mở bill như PTTM"))
+        for d in sorted(ct_ngay):
             g = sm_g[sm_g.index.get_level_values(0) == d]
             ve = sum(r["In"] for r, _, _ in smp if r["HL"] == d)
-            kt.append(("NTTK SMP + CTNB", d, len(g), int(g.sum()), "SMP THANH TOAN về ACB", int(ve), None,
-                       f"số /{so['NTTK_SMP'][d]}" + (f", CTNB /{so['CTNB_SMP'][d]:02d}" if d in ct_ngay else
-                                                    ", CTNB đã có trên MISA") + "; chia POS theo ngày quyết toán SMP.xlsx"))
+            kt.append(("CTNB SMP", d, len(g), int(g.sum()), "SMP THANH TOAN về ACB", int(ve), None,
+                       f"CTNB /{so['CTNB_SMP'][d]:02d}; chia POS theo ngày quyết toán SMP.xlsx"))
         wb = Workbook()
         sheet_import(wb, "NTTK (SMP)", H_SMP, W_SMP, rows, 9, first=True)
         sheet_import(wb, "CTNB_SMP", H_CTNB, W_CTNB, rows_ct, 3, label="CTNB: SMP", label_col=1)
@@ -292,7 +322,7 @@ def main():
     luu(wb, out[-1])
 
     # ---- kiem tra
-    thu_tu = ["NTTK ACB", "Lãi ACB", "PCTM", "PTTM", "NTTK SMP + CTNB"]
+    thu_tu = ["NTTK ACB", "Lãi ACB", "PCTM", "PTTM", "NTTK SMP", "CTNB SMP"]
     kt.sort(key=lambda r: (thu_tu.index(r[0]), r[1]))
     out.append(os.path.join(thu_muc, f"KiemTra_Import_{tu:%d}-{den:%d%m%Y}.xlsx"))
     bang_kiem_tra(out[-1], kt, bo_qua, misa_vs_acb(thu_muc, a, M))
