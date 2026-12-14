@@ -6,11 +6,15 @@ check_mst.py - Kiểm tra hoá đơn hằng ngày (bản Python của file CHECK
   1) MST : tên + địa chỉ trên hoá đơn có khớp file MST (file đúng) không
   2) Tiền: Chưa VAT = Doanh thu - Chiết khấu ; TỔNG = Chưa VAT + Tiền VAT ; Tiền VAT lệch làm tròn
 
-CÀI (Linux Mint, 1 lần):   sudo apt install python3-openpyxl
-CHẠY: đặt check_mst.py cùng thư mục với Invoice*.xlsx và MST*.xlsx, mở Terminal tại thư mục đó:
-        python3 check_mst.py                 # tự tìm file
-        python3 check_mst.py --mo            # chạy xong mở luôn file kết quả
-        python3 check_mst.py Invoices.xlsx --mst MST.xlsx
+WINDOWS (máy công ty): để check_mst.py + Check_MST.bat trong 1 thư mục riêng.
+  - Cách 1: chép Invoice*.xlsx + MST*.xlsx vào thư mục đó, bấm đúp Check_MST.bat
+  - Cách 2: chọn cả 2 file (ở đâu cũng được) rồi KÉO THẢ lên Check_MST.bat
+  Cần Python + openpyxl (đã có nếu chạy được bhxk.py; nếu thiếu: pip install openpyxl).
+LINUX MINT: sudo apt install python3-openpyxl  rồi  python3 check_mst.py --mo
+DÒNG LỆNH:
+        python check_mst.py                         # tự tìm file trong thư mục đang đứng
+        python check_mst.py Invoices.xlsx MST.xlsx  # chỉ định file (file tên bắt đầu "MST" là file MST)
+        python check_mst.py --mo                    # chạy xong mở luôn file kết quả
   - File hoá đơn: tên chứa Invoice / HoaDon (bỏ qua SalesSummary...). Nhiều file thì gộp lại.
   - File MST: tên bắt đầu bằng "MST" (MST.xlsx của taihoadon, MST_TraCuu.xlsx của tra_mst.py...).
     Có nhiều file thì lấy file mới sửa nhất.
@@ -29,7 +33,7 @@ try:
 except ImportError:
     print('Thiếu thư viện openpyxl. Cài: sudo apt install python3-openpyxl'); sys.exit(1)
 
-PHIEN_BAN = '1.1 (19/11/2026)'
+PHIEN_BAN = '1.2 (20/11/2026)'
 FILE_RA = 'KetQua_CheckHD.xlsx'
 
 # ============================ QUY ĐỔI (sửa/thêm được) ============================
@@ -298,7 +302,7 @@ def main():
     except Exception:
         pass
     ap = argparse.ArgumentParser(description='Kiểm tra hoá đơn: MST (tên, địa chỉ) và tiền VAT')
-    ap.add_argument('hoa_don', nargs='*', help='file hoá đơn (mặc định: tự tìm Invoice*/HoaDon* trong thư mục)')
+    ap.add_argument('files', nargs='*', help='file hoá đơn và/hoặc file MST (tên bắt đầu "MST"); mặc định tự tìm trong thư mục')
     ap.add_argument('--mst', help='file MST đúng (mặc định: file MST*.xlsx mới nhất trong thư mục)')
     ap.add_argument('--ra', default=FILE_RA, help=f'file kết quả (mặc định {FILE_RA})')
     ap.add_argument('--mo', action='store_true', help='chạy xong mở file kết quả')
@@ -306,10 +310,17 @@ def main():
     print(f'Check HĐ {PHIEN_BAN}')
     try:
         tu_tim_hd, tu_tim_mst = tim_file(os.getcwd())
-        fs_hd = a.hoa_don or tu_tim_hd
-        f_mst = a.mst or (max(tu_tim_mst, key=os.path.getmtime) if tu_tim_mst else None)
-        if not fs_hd: raise Loi('Không thấy file hoá đơn (tên chứa Invoice / HoaDon) trong thư mục.')
-        if not f_mst: raise Loi('Không thấy file MST (tên bắt đầu bằng "MST") trong thư mục. Dùng --mst <file>.')
+        for f in a.files:
+            if not os.path.exists(f): raise Loi(f'Không thấy file {f}')
+        keo_mst = [f for f in a.files if re.match(r'MST', os.path.basename(f), re.I)]
+        keo_hd = [f for f in a.files if f not in keo_mst]
+        fs_hd = keo_hd or tu_tim_hd
+        ds_mst = keo_mst or tu_tim_mst
+        f_mst = a.mst or (max(ds_mst, key=os.path.getmtime) if ds_mst else None)
+        if not fs_hd: raise Loi('Không thấy file hoá đơn (tên chứa Invoice / HoaDon). Chép file vào thư mục '
+                                f'{os.getcwd()} hoặc kéo thả file lên Check_MST.bat.')
+        if not f_mst: raise Loi('Không thấy file MST (tên bắt đầu bằng "MST"). Chép file vào thư mục '
+                                f'{os.getcwd()} hoặc kéo thả file lên Check_MST.bat.')
 
         # hoá đơn
         hds, seen = [], set()
@@ -332,14 +343,14 @@ def main():
             if m and m not in mst_db:
                 mst_db[m] = dict(ten=s(r['ten']), dc=s(r['dc']), tt=s(r.get('tt')))
         print(f'  MST    : {os.path.basename(f_mst)} ({len(mst_db)} MST)'
-              + ('' if a.mst or len(tu_tim_mst) < 2 else f'  [mới nhất trong {len(tu_tim_mst)} file MST]'))
+              + ('' if a.mst or len(ds_mst) < 2 else f'  [mới nhất trong {len(ds_mst)} file MST]'))
 
         r_mst = check_mst(hds, mst_db)
         r_tien = check_tien(hds)
         try:
             tao_file(a.ra, r_mst, r_tien)
         except PermissionError:
-            raise Loi(f'Không ghi được {a.ra} (đang mở?). Đóng file rồi chạy lại.')
+            raise Loi(f'Không ghi được {a.ra}: file đang mở trong Excel. Đóng file rồi chạy lại.')
     except Loi as e:
         print(f'\nLỖI: {e}'); sys.exit(1)
 
@@ -357,12 +368,22 @@ def main():
     print(f'  Tiền: {len(r_tien)} HĐ  ->  OK {len(r_tien) - len(bad_t)} | cần xem {len(bad_t)}')
     for r in bad_t:
         print(f'    - {r["kh"]}-{r["so"]}  {r["ket_luan"]}')
-    print(f'\n  -> {a.ra}')
+    print(f'\n  -> {os.path.abspath(a.ra)}')
     if a.mo:
-        try:
-            subprocess.Popen(['xdg-open', a.ra], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass
+        mo_file(a.ra)
+
+
+def mo_file(path):
+    """Mở file kết quả bằng chương trình mặc định (Excel / LibreOffice)."""
+    try:
+        if hasattr(os, 'startfile'):                       # Windows
+            os.startfile(os.path.abspath(path))
+        elif sys.platform == 'darwin':
+            subprocess.Popen(['open', path])
+        else:                                              # Linux
+            subprocess.Popen(['xdg-open', path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
 
 
 if __name__ == '__main__':

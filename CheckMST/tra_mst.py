@@ -7,7 +7,11 @@ tra_mst.py - Tra cứu hàng loạt MST qua API, ghi ra MST_TraCuu.xlsx cho chec
   bỏ trùng, gọi API từng mã (có giãn cách + thử lại khi bị chặn), lưu cache để lần sau không gọi lại.
   File ra có đúng các cột của MST.xlsx, nên check_hd.py tự nhận (file MST*.xlsx mới nhất).
 
-CHẠY (cùng thư mục với check_hd.py):
+WINDOWS: để tra_mst.py + Tra_MST.bat cùng thư mục với check_mst.py (hoặc check_hd.py).
+  Bấm đúp Tra_MST.bat (tự lấy MST trong Invoice*.xlsx của thư mục), hoặc KÉO THẢ file Invoice*.xlsx
+  / file .txt (mỗi dòng 1 MST) lên Tra_MST.bat. Tra xong .bat tự chạy check_mst.py và mở kết quả.
+
+CHẠY (cùng thư mục với check_hd.py / check_mst.py):
         python3 tra_mst.py                          # MST trong các file Invoice*.xlsx, nguồn vietqr (miễn phí)
         python3 tra_mst.py --ds DanhSach.xlsx       # file danh sách: .xlsx (cột "Mã số thuế"/"MST") hoặc .txt/.csv mỗi dòng 1 MST
         python3 tra_mst.py --cho 2 --lam-moi 0      # giãn 2 giây/mã, tra lại cả mã đã có trong cache
@@ -24,12 +28,15 @@ Chỉ cần Python 3.8+ và openpyxl (gọi HTTP bằng thư viện chuẩn).
 """
 import argparse, datetime, json, os, re, sys, time, urllib.error, urllib.request
 
-from check_hd import Loi, chuan_mst, doc_bang, k, s, tim_file
+try:                                  # dùng chung hàm đọc file với check_hd.py, máy nào chỉ có check_mst.py thì lấy từ đó
+    from check_hd import Loi, chuan_mst, doc_bang, k, s, tim_file
+except ImportError:
+    from check_mst import Loi, chuan_mst, doc_bang, k, s, tim_file
 
 import openpyxl
 from openpyxl.styles import Font, PatternFill
 
-PHIEN_BAN = '1.0 (11/12/2026)'
+PHIEN_BAN = '1.1 (14/12/2026)'
 FILE_RA = 'MST_TraCuu.xlsx'
 FILE_CACHE = 'MST_cache.json'
 URL_VIETQR = 'https://api.vietqr.io/v2/business/{mst}'
@@ -114,7 +121,8 @@ def main():
     except Exception:
         pass
     ap = argparse.ArgumentParser(description='Tra cứu hàng loạt MST qua API -> MST_TraCuu.xlsx')
-    ap.add_argument('hoa_don', nargs='*', help='file hoá đơn (mặc định: các file Invoice*/HoaDon* trong thư mục)')
+    ap.add_argument('hoa_don', nargs='*', help='file hoá đơn (mặc định: các file Invoice*/HoaDon* trong thư mục); '
+                    'file .txt/.csv thì coi là danh sách MST như --ds')
     ap.add_argument('--ds', help='file danh sách MST (.xlsx có cột "Mã số thuế"/"MST", hoặc .txt/.csv)')
     ap.add_argument('--url', default=URL_VIETQR, help='URL mẫu có {mst} (mặc định vietqr miễn phí)')
     ap.add_argument('--header', action='append', default=[], help='"Tên: giá trị", {key} = biến môi trường MST_API_KEY')
@@ -125,6 +133,10 @@ def main():
     ap.add_argument('--ra', default=FILE_RA)
     a = ap.parse_args()
     print(f'Tra MST {PHIEN_BAN}')
+    ds_txt = [f for f in a.hoa_don if f.lower().endswith(('.txt', '.csv'))]
+    if ds_txt and not a.ds:
+        a.ds = ds_txt[0]
+    a.hoa_don = [f for f in a.hoa_don if f not in ds_txt]
     try:
         key = os.environ.get('MST_API_KEY', '')
         headers = {}
@@ -203,7 +215,7 @@ def main():
 
     co = sum(1 for m in ds if cache.get(m, {}).get('ten'))
     print(f'\nXong: {a.ra} - {co}/{len(ds)} MST có kết quả, {len(loi)} lỗi gọi API'
-          + (', chạy lại để tra tiếp các mã lỗi' if loi else '') + '. Tiếp theo: python3 check_hd.py')
+          + (', chạy lại để tra tiếp các mã lỗi' if loi else '') + '. Tiếp theo: python check_mst.py (hoặc check_hd.py)')
 
 
 if __name__ == '__main__':
