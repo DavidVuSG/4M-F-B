@@ -57,6 +57,30 @@ def doc_so(path: Path) -> pd.DataFrame:
     return df
 
 
+def doc_tat_ca(input_path: Path) -> pd.DataFrame:
+    """Đọc sổ tháng hiện tại + mọi file lịch sử So_chi_tiet_ban_hang*.xlsx cùng thư mục.
+    Ngày nào có ở nhiều file thì lấy file có số liệu mới nhất (ngày cuối lớn nhất)."""
+    files = [input_path] + sorted(p for p in input_path.parent.glob("So_chi_tiet_ban_hang*.xlsx")
+                                  if p.resolve() != input_path.resolve() and not p.name.startswith("~$"))
+    parts = []
+    for f in files:
+        try:
+            d = doc_so(f)
+        except Exception as e:  # file lạ / không đúng mẫu thì bỏ qua
+            print(f"  ! Bỏ qua {f.name}: {e}")
+            continue
+        if len(d):
+            print(f"  Đọc {f.name}: {d['Ngày'].min():%d/%m/%Y} - {d['Ngày'].max():%d/%m/%Y}, {len(d):,} dòng")
+            d["_file"], d["_max"] = f.name, d["Ngày"].max()
+            parts.append(d)
+    allx = pd.concat(parts, ignore_index=True)
+    best = allx.groupby("Ngày")["_max"].transform("max")
+    allx = allx[allx["_max"] == best]
+    # 2 file cùng ngày cuối & trùng ngày -> giữ 1 file
+    keep = allx.groupby("Ngày")["_file"].transform("first")
+    return allx[allx["_file"] == keep].drop(columns=["_file", "_max"])
+
+
 # ------------------------------------------------------------ tham số user
 DEFAULT_KB = [("Thấp", -0.05, 0.25), ("Cơ sở", 0.0, 0.50), ("Cao", 0.10, 0.25)]
 
@@ -87,7 +111,9 @@ def tao_mau_tham_so(path, nam, thang, ngay_cuoi, so_ngay, poss, ten_pos, rates):
     ws["A2"].font = note
     hd(ws, 4, ["Tham số", "Giá trị", "Giải thích"])
     rows = [("Tăng trưởng chung (%)", None, "Áp cho MỌI ngày dự toán, mọi POS. VD cuối năm dự kiến đông hơn 2 tuần đầu: 8%"),
-            ("Kế hoạch TR tháng (VND)", None, "Chỉ tiêu doanh thu thuần chưa VAT (nếu có) để so sánh")]
+            ("Kế hoạch TR tháng (VND)", None, "Chỉ tiêu doanh thu thuần chưa VAT (nếu có) để so sánh"),
+            ("Số tuần lịch sử lấy TB", N_TUAN_MAC_DINH, "Mỗi ngày dự toán = TB N ngày cùng thứ gần nhất (đã bỏ ngày sự kiện). "
+             "Backtest T10-T11: 4 tuần chính xác nhất")]
     for i, (a, b, c) in enumerate(rows, 5):
         ws.cell(i, 1, a); ws.cell(i, 2, b).fill = inp; ws.cell(i, 3, c).font = note
     ws.cell(6, 2).number_format = "#,##0"
@@ -144,7 +170,8 @@ def tao_mau_tham_so(path, nam, thang, ngay_cuoi, so_ngay, poss, ten_pos, rates):
 
 
 def doc_tham_so(path, poss):
-    ts = {"g_chung": 0.0, "ke_hoach": None, "kb": list(DEFAULT_KB), "g_ngay": {}, "g_pos": {}, "ck_pos": {}}
+    ts = {"g_chung": 0.0, "ke_hoach": None, "kb": list(DEFAULT_KB), "g_ngay": {}, "g_pos": {}, "ck_pos": {},
+          "n_tuan": N_TUAN_MAC_DINH}
     if not path.exists():
         return ts
     x = pd.read_excel(path, sheet_name=None, header=None)
@@ -154,6 +181,10 @@ def doc_tham_so(path, poss):
             k = str(r[0]).strip()
             if k.startswith("Tăng trưởng chung"):
                 ts["g_chung"] = _pct(r[1]) or 0.0
+            elif k.startswith("Số tuần lịch sử"):
+                v = pd.to_numeric(r[1], errors="coerce")
+                if pd.notna(v) and 1 <= v <= 12:
+                    ts["n_tuan"] = int(v)
             elif k.startswith("Kế hoạch TR"):
                 v = pd.to_numeric(r[1], errors="coerce")
                 ts["ke_hoach"] = float(v) if pd.notna(v) and v > 0 else None
@@ -189,49 +220,126 @@ def doc_tham_so(path, poss):
 
 
 # --------------------------------------------------------------------- dự toán
-# Phương pháp (cơ sở):
-#   1) Doanh số 5111 ngày dự toán = TB doanh số các ngày CÙNG THỨ của từng POS
-#      (kịch bản thấp/cao = min/max cùng thứ).
-#   2) 521 (chiết khấu) = 5111 dự toán × tỷ lệ CK lũy kế của POS đó
-#      (CK theo ngày dao động mạnh vì CTKM, tỷ lệ lũy kế theo POS ổn định hơn).
+# Phương pháp (cơ sở) - đã backtest trên số tháng 10-11/2026:
+#   1) Doanh số 5111 ngày dự toán = TB doanh số của N_TUAN ngày CÙNG THỨ gần nhất (vắt qua
+#      tháng trước nếu có file lịch sử), tính riêng từng POS, BỎ các ngày sự kiện đột biến
+#      toàn chuỗi (tổng doanh số > NGUONG_BAT_THUONG × trung vị cùng thứ, vd 20/10, 24/11).
+#      Kịch bản thấp/cao lịch sử = min/max của các ngày đó.
+#   2) 521 (chiết khấu) = 5111 × tỷ lệ CK lũy kế THÁNG HIỆN TẠI của POS
+#      (CK đổi theo CTKM từng tháng: T10 ~12%, T11 ~8%, T12 ~7%); tháng mới < 7 ngày thì lấy 28 ngày gần nhất.
 #      Trả lại / giảm giá tính tương tự.
 #   3) TR = 5111 - 521 - trả lại - giảm giá
-#   4) VAT = TR × thuế suất bình quân lũy kế của POS;  131 = TR + VAT
+#   4) VAT = TR × thuế suất bình quân của POS;  131 = TR + VAT
 #   5) Tham số user: 5111 dự toán × (1+TT chung) × (1+TT ngày) × (1+TT POS);
 #      % CK POS có thể ghi đè. Kịch bản: × (1+TT kịch bản); KỲ VỌNG = Σ xác suất × kịch bản.
 COMP = ["DS", "CK", "TLGG", "TR", "VAT", "PT131"]
+N_TUAN_MAC_DINH = 4
+NGUONG_BAT_THUONG = 1.4
 
 
-def du_toan(df: pd.DataFrame, ts=None):
-    nam, thang = df["Ngày"].dt.year.mode()[0], df["Ngày"].dt.month.mode()[0]
-    so_ngay = calendar.monthrange(nam, thang)[1]
-    ngay_cuoi = df["Ngày"].max()
-    all_days = pd.date_range(f"{nam}-{thang:02d}-01", periods=so_ngay)
-    poss = sorted(df["POS"].unique())
-
-    d = df.assign(DS=df["Doanh số bán"], CK=df["Chiết khấu"],
-                  TLGG=df["Giá trị trả lại"] + df["Giá trị giảm giá"], VAT=df["Thuế GTGT"])
+def bang_ngay_pos(dfall):
+    """Bảng (Ngày, POS) đủ mọi ngày từ đầu lịch sử, thiếu = 0."""
+    d = dfall.assign(DS=dfall["Doanh số bán"], CK=dfall["Chiết khấu"],
+                     TLGG=dfall["Giá trị trả lại"] + dfall["Giá trị giảm giá"], VAT=dfall["Thuế GTGT"])
     act = (d.groupby(["Ngày", "POS"])
              .agg(DS=("DS", "sum"), CK=("CK", "sum"), TLGG=("TLGG", "sum"), TR=("TR", "sum"),
                   VAT=("VAT", "sum"), PT131=("PT131", "sum"), Bill=("Bill", "nunique"))
              .reset_index())
-    days_act = pd.DatetimeIndex(sorted(df["Ngày"].unique()))
-    grid = pd.MultiIndex.from_product([days_act, poss], names=["Ngày", "POS"]).to_frame(index=False)
+    days = pd.date_range(dfall["Ngày"].min(), dfall["Ngày"].max())
+    poss = sorted(dfall["POS"].unique())
+    grid = pd.MultiIndex.from_product([days, poss], names=["Ngày", "POS"]).to_frame(index=False)
     full = grid.merge(act, how="left").fillna(0)
-    full["dow"] = full["Ngày"].dt.dayofweek
+    return full, poss
 
-    # tỷ lệ lũy kế theo POS
-    s = full.groupby("POS")[["DS", "CK", "TLGG", "TR", "VAT"]].sum()
-    rate_ck = (s["CK"] / s["DS"]).fillna(0)
-    rate_tg = (s["TLGG"] / s["DS"]).fillna(0)
-    rate_vat = (s["VAT"] / s["TR"]).fillna(0)
 
-    by = full.groupby(["POS", "dow"])
-    ds_mean, ds_min, ds_max = by["DS"].mean(), by["DS"].min(), by["DS"].max()
-    bill_mean = by["Bill"].mean()
-    ds_all, bill_all = full.groupby("POS")["DS"].mean(), full.groupby("POS")["Bill"].mean()
+def ngay_bat_thuong(full):
+    """Ngày sự kiện: tổng doanh số chuỗi > NGUONG × trung vị cùng thứ (cần >= 3 ngày cùng thứ)."""
+    tot = full.groupby("Ngày")["DS"].sum()
+    dow = tot.index.dayofweek
+    med = tot.groupby(dow).transform("median")
+    cnt = tot.groupby(dow).transform("size")
+    flag = (tot > NGUONG_BAT_THUONG * med) & (cnt >= 3)
+    out = pd.DataFrame({"DS": tot, "TrungVi": med, "HeSo": tot / med})[flag]
+    return out
 
-    ts = ts or {"g_chung": 0.0, "g_ngay": {}, "g_pos": {}, "ck_pos": {}}
+
+def chon_ngay_goc(tot_index, spec, cut, dow, n):
+    """N ngày cùng thứ gần nhất <= cut, không phải ngày sự kiện."""
+    c = [d for d in tot_index if d <= cut and d.dayofweek == dow and d not in spec]
+    return c[-n:]
+
+
+def backtest(full, spec, n, ngay_cat=(7, 14, 21)):
+    """Giả lập dự toán các tháng đã đủ số: biết đến ngày X -> dự toán phần còn lại, so thực tế."""
+    tot = full.groupby("Ngày")["DS"].sum()
+    rows = []
+    months = sorted({(d.year, d.month) for d in tot.index})
+    last = tot.index.max()
+    for y, m in months:
+        so_ngay = calendar.monthrange(y, m)[1]
+        end = pd.Timestamp(y, m, so_ngay)
+        if end > last:
+            continue
+        for x in ngay_cat:
+            cut = pd.Timestamp(y, m, x)
+            days = pd.date_range(cut + pd.Timedelta(days=1), end)
+            pred = 0.0
+            ok = True
+            for d in days:
+                g = chon_ngay_goc(tot.index, spec, cut, d.dayofweek, n)
+                if not g:
+                    ok = False
+                    break
+                pred += tot[g].mean()
+            if not ok:
+                continue
+            act = tot[days].sum()
+            act_ns = tot[[d for d in days if d not in spec]].sum()
+            pred_ns = pred * act_ns / act if False else None
+            thang_du = tot[pd.Timestamp(y, m, 1):cut].sum() + pred
+            thang_tt = tot[pd.Timestamp(y, m, 1):end].sum()
+            rows.append({"Tháng": f"{m:02d}/{y}", "Biết đến ngày": x, "Dự toán phần còn lại": pred,
+                         "Thực tế phần còn lại": act, "Lệch phần còn lại": pred / act - 1,
+                         "Dự toán cả tháng": thang_du, "Thực tế cả tháng": thang_tt,
+                         "Lệch cả tháng": thang_du / thang_tt - 1,
+                         "Ngày sự kiện trong kỳ": ", ".join(f"{d:%d/%m}" for d in days if d in spec)})
+    return pd.DataFrame(rows)
+
+
+def du_toan(dfall: pd.DataFrame, ts=None):
+    ts = ts or {"g_chung": 0.0, "g_ngay": {}, "g_pos": {}, "ck_pos": {}, "n_tuan": N_TUAN_MAC_DINH}
+    n_tuan = int(ts.get("n_tuan") or N_TUAN_MAC_DINH)
+    ngay_cuoi = dfall["Ngày"].max()
+    nam, thang = ngay_cuoi.year, ngay_cuoi.month
+    so_ngay = calendar.monthrange(nam, thang)[1]
+    all_days = pd.date_range(f"{nam}-{thang:02d}-01", periods=so_ngay)
+
+    full, poss = bang_ngay_pos(dfall)
+    spec_df = ngay_bat_thuong(full)
+    spec = set(spec_df.index)
+
+    # tỷ lệ CK / TLGG / VAT: tháng hiện tại (>= 7 ngày) hoặc 28 ngày gần nhất
+    m0 = pd.Timestamp(nam, thang, 1)
+    win_start = m0 if ngay_cuoi.day >= 7 else ngay_cuoi - pd.Timedelta(days=27)
+    s = full[full["Ngày"] >= win_start].groupby("POS")[["DS", "CK", "TLGG", "TR", "VAT"]].sum()
+    s = s.reindex(poss, fill_value=0)
+    rate_ck = (s["CK"] / s["DS"]).replace([float("inf")], 0).fillna(0)
+    rate_tg = (s["TLGG"] / s["DS"]).replace([float("inf")], 0).fillna(0)
+    rate_vat = (s["VAT"] / s["TR"]).replace([float("inf")], 0).fillna(0)
+
+    # mức nền theo (POS, thứ) từ N ngày cùng thứ gần nhất
+    piv_ds = full.pivot(index="Ngày", columns="POS", values="DS")
+    piv_bill = full.pivot(index="Ngày", columns="POS", values="Bill")
+    base, ngay_goc = {}, {}
+    for dow in range(7):
+        g = chon_ngay_goc(piv_ds.index, spec, ngay_cuoi, dow, n_tuan)
+        if not g:  # chưa có ngày cùng thứ: dùng mọi ngày không sự kiện
+            g = [d for d in piv_ds.index if d not in spec][-7:]
+        ngay_goc[dow] = g
+        for p in poss:
+            v = piv_ds.loc[g, p]
+            base[(p, dow)] = (v.mean(), v.min(), v.max(), piv_bill.loc[g, p].mean())
+
     ck_dt = {p: ts["ck_pos"].get(p, rate_ck[p]) for p in poss}
 
     def tach(ds, p):
@@ -255,13 +363,11 @@ def du_toan(df: pd.DataFrame, ts=None):
                 lo = hi = v["PT131"]
                 tr_lo = tr_hi = v["TR"]
             else:
-                k = (p, day.dayofweek)
                 hs = (1 + ts["g_chung"]) * (1 + ts["g_ngay"].get(day.normalize(), 0.0)) * (1 + ts["g_pos"].get(p, 0.0))
-                m = ds_mean[k] if k in ds_mean.index else ds_all[p]
-                v = tach(m * hs, p)
-                bill = (bill_mean[k] if k in bill_mean.index else bill_all[p]) * hs
-                l = tach((ds_min[k] if k in ds_min.index else m) * hs, p)
-                h = tach((ds_max[k] if k in ds_max.index else m) * hs, p)
+                mean, mn, mx, bl = base[(p, day.dayofweek)]
+                v = tach(mean * hs, p)
+                bill = bl * hs
+                l, h = tach(mn * hs, p), tach(mx * hs, p)
                 lo, hi, tr_lo, tr_hi = l["PT131"], h["PT131"], l["TR"], h["TR"]
             rows.append({"Ngày": day, "POS": p, "Loại": "Thực tế" if thuc_te else "Dự toán",
                          **v, "Bill": bill, "TR_thap": tr_lo, "TR_cao": tr_hi,
@@ -269,7 +375,9 @@ def du_toan(df: pd.DataFrame, ts=None):
     fc = pd.DataFrame(rows)
     rates = pd.DataFrame({"CK": rate_ck, "TLGG": rate_tg, "VAT": rate_vat})
     rates["CK_dt"] = pd.Series(ck_dt)
-    return fc, ngay_cuoi, nam, thang, so_ngay, poss, rates
+    info = {"full": full, "spec": spec_df, "ngay_goc": ngay_goc, "n_tuan": n_tuan,
+            "backtest": backtest(full, spec, n_tuan), "rate_tu": win_start}
+    return fc, ngay_cuoi, nam, thang, so_ngay, poss, rates, info
 
 
 # ---------------------------------------------------------------- xuất Excel
@@ -315,11 +423,12 @@ def title(ws, text, sub):
     ws["A2"].font = Font(italic=True, color="595959")
 
 
-def xuat(df, fc, ngay_cuoi, nam, thang, so_ngay, poss, rates, ts):
+def xuat(df, fc, ngay_cuoi, nam, thang, so_ngay, poss, rates, ts, info):
     wb = Workbook()
     con_lai = so_ngay - ngay_cuoi.day
     sub = (f"Tháng {thang:02d}/{nam} - thực tế đến {ngay_cuoi:%d/%m/%Y}, dự toán {con_lai} ngày còn lại: "
-           f"5111 = TB cùng thứ từng POS × tăng trưởng; 521, VAT = tỷ lệ từng POS; 131 = 5111 - 521 + VAT. "
+           f"5111 = TB {info['n_tuan']} ngày cùng thứ gần nhất từng POS (bỏ ngày sự kiện) × tăng trưởng; "
+           f"521, VAT = tỷ lệ tháng này từng POS; 131 = 5111 - 521 + VAT. "
            f"Các sheet chi tiết là dự toán CƠ SỞ (chưa nhân kịch bản)")
     ten_pos = df.groupby("POS")["TenPOS"].first().to_dict()
     is_tt, is_dt = fc["Loại"] == "Thực tế", fc["Loại"] == "Dự toán"
@@ -488,7 +597,74 @@ def xuat(df, fc, ngay_cuoi, nam, thang, so_ngay, poss, rates, ts):
     put(ws, r, ["TỔNG", g["SL"].sum(), g["DS"].sum(), g["CK"].sum(), g["CK"].sum() / g["DS"].sum(), tr_tt,
                 g["PT"].sum(), 1.0], fmt=[None, NUM, NUM, NUM, PCT, NUM, NUM, PCT], fill=TOT, bold=True)
 
-    # ================= 5. Đối chiếu
+    # ================= 5. Lịch sử, sự kiện, backtest
+    ws = wb.create_sheet("Lich su & backtest")
+    title(ws, "LỊCH SỬ - NGÀY SỰ KIỆN - ĐỘ TIN CẬY DỰ TOÁN", "Dùng toàn bộ file So_chi_tiet_ban_hang*.xlsx trong thư mục")
+    full = info["full"]
+    spec = info["spec"]
+    tot = full.groupby("Ngày")[["DS", "CK", "TR", "VAT", "PT131"]].sum()
+    tot["SK"] = tot.index.isin(spec.index)
+    header(ws, 4, ["Tháng", "Số ngày", "5111 Doanh số", "521 CK", "% CK", "TR", "131", "TR BQ/ngày",
+                   "TR BQ ngày thường (bỏ sự kiện)", "Phụ trội ngày sự kiện (TR)"],
+           [12, 9, 17, 15, 9, 17, 17, 15, 18, 18])
+    r = 5
+    for (y, m), g in tot.groupby([tot.index.year, tot.index.month]):
+        n = len(g)
+        thuong = g[~g["SK"]]
+        tr_ratio = (g["TR"] / g["DS"]).where(g["DS"] > 0, 0)
+        phu_troi = 0.0
+        for d in g[g["SK"]].index:
+            phu_troi += (spec.loc[d, "DS"] - spec.loc[d, "TrungVi"]) * tr_ratio[d]
+        put(ws, r, [f"{m:02d}/{y}", n, g["DS"].sum(), g["CK"].sum(), g["CK"].sum() / g["DS"].sum(), g["TR"].sum(),
+                    g["PT131"].sum(), g["TR"].mean(), thuong["TR"].mean(), phu_troi],
+            fmt=[None, "0", NUM, NUM, PCT, NUM, NUM, NUM, NUM, NUM])
+        r += 1
+
+    r += 2
+    ws.cell(r - 1, 1, f"Ngày sự kiện đột biến (doanh số chuỗi > {NGUONG_BAT_THUONG}× trung vị cùng thứ) - "
+                      "KHÔNG dùng để tính TB; tham khảo để nhập tăng trưởng ngày lễ ở ThamSo").font = B
+    header(ws, r, ["Ngày", "Thứ", "5111 thực tế", "5111 bình thường", "Gấp (lần)", "Tăng (%)"])
+    for d, x in spec.iterrows():
+        r += 1
+        put(ws, r, [d.to_pydatetime(), THU[d.dayofweek], x["DS"], x["TrungVi"], x["HeSo"], x["HeSo"] - 1],
+            fmt=[None, None, NUM, NUM, "0.00", PCT])
+        ws.cell(r, 1).number_format = "dd/mm/yyyy"
+    if not len(spec):
+        r += 1
+        ws.cell(r, 1, "(không có)")
+
+    r += 3
+    ws.cell(r - 1, 1, "Ngày gốc dùng tính TB cho từng thứ").font = B
+    header(ws, r, ["Thứ", "Các ngày lấy TB"])
+    for dow in range(7):
+        r += 1
+        put(ws, r, [THU[dow], ", ".join(f"{d:%d/%m}" for d in info["ngay_goc"][dow])])
+    ws.cell(r + 1, 1, f"Tỷ lệ CK / VAT lấy từ {info['rate_tu']:%d/%m/%Y} đến {ngay_cuoi:%d/%m/%Y}.").font = Font(italic=True, color="595959")
+
+    bt = info["backtest"]
+    r += 4
+    ws.cell(r - 1, 1, "BACKTEST: giả sử chỉ biết số đến ngày X của tháng cũ, dự toán bằng đúng phương pháp này "
+                      "(chưa nhập tăng trưởng/sự kiện) rồi so thực tế - tính trên doanh số 5111").font = B
+    cols = ["Tháng", "Biết đến ngày", "Dự toán phần còn lại", "Thực tế phần còn lại", "Lệch phần còn lại",
+            "Dự toán cả tháng", "Thực tế cả tháng", "Lệch cả tháng", "Ngày sự kiện trong kỳ"]
+    header(ws, r, cols)
+    for _, x in bt.iterrows():
+        r += 1
+        put(ws, r, [x[c] for c in cols], fmt=[None, "0", NUM, NUM, PCT, NUM, NUM, PCT, None])
+    if len(bt):
+        r += 1
+        put(ws, r, ["BQ |lệch|", None, None, None, bt["Lệch phần còn lại"].abs().mean(), None, None,
+                    bt["Lệch cả tháng"].abs().mean(), None], fmt=[None, None, None, None, PCT, None, None, PCT, None],
+            fill=TOT, bold=True)
+        r += 1
+        ws.cell(r, 1, "Lệch âm lớn thường do trong kỳ có ngày sự kiện (vd 20/10, 24/11) mà dự toán không biết trước "
+                      "-> nên nhập tăng trưởng ngày lễ / tiệc đoàn ở ThamSo.").font = Font(italic=True, color="595959")
+    else:
+        r += 1
+        ws.cell(r, 1, "Chưa có tháng lịch sử đủ số để backtest.")
+    ws.column_dimensions["B"].width = max(ws.column_dimensions["B"].width, 12)
+
+    # ================= 6. Đối chiếu
     ws = wb.create_sheet("Doi chieu")
     title(ws, "KIỂM TRA SỐ LIỆU", "Thực tế so với dòng 'Tổng cộng' cuối sổ MISA; dự toán kiểm tra 5111 - 521 - TL/GG + VAT = 131")
     header(ws, 4, ["Chỉ tiêu", "Tính lại", "Sổ MISA", "Chênh lệch"], [34, 18, 18, 14])
@@ -514,15 +690,21 @@ def xuat(df, fc, ngay_cuoi, nam, thang, so_ngay, poss, rates, ts):
 def main():
     if not INPUT.exists():
         sys.exit(f"Không thấy file: {INPUT}")
-    df = doc_so(INPUT)
-    poss = sorted(df["POS"].unique())
+    print("Đọc dữ liệu...")
+    dfall = doc_tat_ca(INPUT)
+    poss = sorted(dfall["POS"].unique())
     ts = doc_tham_so(PARAM_FILE, poss)
-    fc, ngay_cuoi, nam, thang, so_ngay, poss, rates = du_toan(df, ts)
+    fc, ngay_cuoi, nam, thang, so_ngay, poss, rates, info = du_toan(dfall, ts)
+    df = dfall[(dfall["Ngày"].dt.year == nam) & (dfall["Ngày"].dt.month == thang)]
     if not PARAM_FILE.exists():
         tao_mau_tham_so(PARAM_FILE, nam, thang, ngay_cuoi, so_ngay, poss,
                         df.groupby("POS")["TenPOS"].first().to_dict(), rates)
         print(f"Đã tạo file tham số mẫu: {PARAM_FILE.name} -> nhập tăng trưởng/xác suất rồi chạy lại")
-    xuat(df, fc, ngay_cuoi, nam, thang, so_ngay, poss, rates, ts)
+    xuat(df, fc, ngay_cuoi, nam, thang, so_ngay, poss, rates, ts, info)
+    bt = info["backtest"]
+    if len(bt):
+        print(f"Backtest {len(bt)} lần (T đã đủ số): sai lệch cả tháng BQ {bt['Lệch cả tháng'].abs().mean():.1%}, "
+              f"phần còn lại BQ {bt['Lệch phần còn lại'].abs().mean():.1%}")
     m_kv = sum(p * (1 + g) for _, g, p in ts["kb"])
     f = lambda v: f"{v:,.0f}".replace(",", ".")
     print(f"Tháng {thang:02d}/{nam} - thực tế đến {ngay_cuoi:%d/%m/%Y}")
