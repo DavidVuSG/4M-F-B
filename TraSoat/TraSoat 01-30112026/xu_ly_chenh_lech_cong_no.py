@@ -9,6 +9,7 @@ Moi chung tu trong thang con "So con phai thu" khac 0:
   - Thu thieu (con phai thu > 0)  ->  No 8111 / Co 131
   - Thu du    (con phai thu < 0)  ->  No 131  / Co 711
 Tao 2 chung tu NVK (1 thu du, 1 thu thieu), khong chia POS, khoan muc HOS_22.
+Ma thong ke va Ma don vi = POS00x (theo khach KH_LEP0x).
 Moi dong giu ma doi tuong KH_LEPxx de doi tru 131 dung khach.
 
 NVK da ghi No 131 truoc do (vd NVK2611/06 "khach chuyen du", da ghi Co 711) ma chua doi tru:
@@ -34,17 +35,8 @@ from openpyxl.utils import get_column_letter
 H_NVK = ['Ngày chứng từ (*)', 'Ngày hạch toán (*)', 'Số chứng từ (*)', 'Mã thống kê',
          'Mã đối tượng Nợ', 'Mã đối tượng Có', 'TK Nợ (*)', 'TK Có (*)', 'Số tiền',
          'Diễn giải', 'Diễn giải (Hạch toán)', 'Mã khoản mục chi phí', 'Mã đơn vị',
-         'Loại nghiệp vụ', 'Hạn thanh toán', 'Loại tiền', 'Tỷ giá', 'Số tiền quy đổi',
-         'Nghiệp vụ', 'Mã nhân viên', 'Số TK ngân hàng', 'Tên ngân hàng',
-         'Số khế ước đi vay', 'Số khế ước cho vay', 'Mã đối tượng THCP', 'Mã công trình',
-         'Số đơn đặt hàng', 'Số đơn mua hàng', 'Số hợp đồng mua', 'Số hợp đồng bán',
-         'CP không hợp lý', 'Hạch toán gộp nhiều hóa đơn', 'Diễn giải thuế', 'Có hóa đơn',
-         'Loại thuế', 'Giá trị HHDV chưa thuế', 'Giá trị HHDV chưa thuế quy đổi',
-         '% thuế GTGT', '% thuế suất KHAC', 'Tiền thuế GTGT', 'Tiền thuế GTGT quy đổi',
-         'TK thuế GTGT', 'Ngày hóa đơn', 'Số hóa đơn', 'Mẫu số HĐ', 'Ký hiệu HĐ',
-         'Nhóm HHDV mua vào', 'Mã đối tượng thuế', 'Tên đối tượng thuế',
-         'Mã số thuế đối tượng thuế']
-W_NVK = [16.4, 17.8, 15, 13.6, 13, 11.8, 11.5, 9.3, 12, 50.1, 45, 13.4, 11.8, 14.8]
+         'Loại nghiệp vụ']   # chi giu 14 cot theo mau user sua (15/12/2026)
+W_NVK = [16.4, 17.9, 15, 13.6, 13, 11.9, 11.4, 9.3, 12, 57.6, 45, 13.4, 11.9, 14.9]
 DMY = '[$-14C09]dd/mm/yyyy;@'
 ACC = '_(* #,##0_);_(* \\(#,##0\\);_(* "-"??_);_(@_)'
 VANG = PatternFill('solid', fgColor='FFFFFF00')
@@ -169,8 +161,8 @@ def main():
                 tk_no, tk_co, chu = '131', '711', 'thu dư'
             dg = f'Chênh lệch thanh toán tiền bán hàng tháng {m:02d}/{y} ({chu})'
             dght = f'{r["Số chứng từ"]} ngày {r["Ngày hạch toán"]:%d/%m} {chu} {v:,}đ'
-            rows.append([ngay, ngay, sct, None, kh, kh, tk_no, tk_co, v, dg, dght,
-                         KHOAN_MUC, None, 'Khác'])
+            rows.append([ngay, ngay, sct, r['POS'], kh, kh, tk_no, tk_co, v, dg, dght,
+                         KHOAN_MUC, r['POS'], 'Khác'])   # Ma thong ke = Ma don vi = POS00x
             so_cua[i] = sct
 
     # ---- Tong quan theo POS
@@ -196,7 +188,7 @@ def main():
     wb = Workbook()
     ws = wb.active
     ws.title = 'NVK'
-    ws['A1'] = 'Voucher'
+    ws['A1'] = 'NVK'
     ws['A1'].font = Font(bold=True)
     ws['I2'] = f'=SUBTOTAL(9,I4:I{max(4, len(rows) + 3)})'
     ws['I2'].number_format = ACC
