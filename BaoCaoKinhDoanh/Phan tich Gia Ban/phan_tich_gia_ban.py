@@ -13,7 +13,8 @@ Doanh số bán, Mã đơn vị kinh doanh, Tên thống kê...), nên file có 
 Nếu nhiều file cùng chứa một tháng, tháng đó lấy từ file có nhiều dòng nhất (không cộng trùng).
 
 Cách tính (theo TỪNG MÓN tại TỪNG NHÀ HÀNG, vì giá có thể khác nhau giữa các nhà hàng):
-  * Giá mỗi ngày  = đơn giá bán nhiều nhất trong ngày (bỏ qua giá lạ chỉ xuất hiện 1 ngày rồi quay lại giá cũ).
+  * Giá mỗi ngày  = đơn giá bán nhiều nhất trong ngày (bỏ qua giá lạ chỉ xuất hiện 1 ngày rồi quay lại giá cũ,
+                    hoặc chỉ xuất hiện đúng 1 ngày cuối dữ liệu). Các bill giá lạ này liệt kê ở sheet 'Giá lẻ trong tháng'.
   * Giá cuối tháng = giá của ngày bán cuối cùng trong tháng.
   * Giá cũ        = giá của ngày bán gần nhất TRƯỚC tháng (kể cả các tháng trước nữa);
                     nhà hàng chưa từng bán món này thì lấy giá ngày bán đầu tiên trong tháng.
@@ -145,6 +146,7 @@ class Line:
     ds: float
     ck: float
     nhom: str
+    doc: str = ""
 
 
 @dataclass
@@ -189,7 +191,8 @@ def read_file(path: str, meta: dict) -> SourceFile | None:
             sf.rows_by_month[(d.year, d.month)].append(Line(
                 d, pos, ma, num(g(row, "qty")), num(g(row, "price")),
                 num(g(row, "ds")), num(g(row, "ck")),
-                txt(g(row, "nhom")) or txt(g(row, "manhom")) or "(chưa phân nhóm)"))
+                txt(g(row, "nhom")) or txt(g(row, "manhom")) or "(chưa phân nhóm)",
+                txt(g(row, "doc"))))
             # thông tin mô tả: lấy theo ngày mới nhất
             m = meta["item"].get(ma)
             if m is None or d >= m["date"]:
@@ -277,16 +280,25 @@ def modal_price(lines) -> float | None:
     return max(c.items(), key=lambda kv: (kv[1], kv[0]))[0]
 
 
-def daily_prices(lines):
-    """Chuỗi (ngày, giá phổ biến nhất trong ngày), đã bỏ 'giá lạ 1 ngày' kẹp giữa 2 ngày cùng giá."""
+def daily_prices(lines, main_prices=frozenset()):
+    """Chuỗi (ngày, giá phổ biến nhất trong ngày), đã bỏ giá lạ chỉ có 1 ngày.
+
+    main_prices: các giá chủ đạo của món trên toàn hệ thống (theo tháng). Giá thuộc nhóm này
+    không bao giờ bị coi là giá lạ (vd. NH bán thưa vừa chuyển sang giá mới chung cả hệ thống).
+    """
     by_day = defaultdict(list)
     for x in lines:
         if x.price > 0:
             by_day[x.date].append(x)
     seq = [[d, modal_price(xs)] for d, xs in sorted(by_day.items())]
     for i in range(1, len(seq) - 1):
-        if seq[i][1] != seq[i - 1][1] and seq[i + 1][1] == seq[i - 1][1]:
+        if (seq[i][1] != seq[i - 1][1] and seq[i + 1][1] == seq[i - 1][1]
+                and seq[i][1] not in main_prices):
             seq[i][1] = seq[i - 1][1]
+    # Giá mới chỉ xuất hiện đúng 1 ngày ở cuối dữ liệu: chưa đủ căn cứ là đổi giá
+    # (thường là bill lẻ nhập giá khác) -> giữ giá trước; nếu là đổi giá thật, tháng sau sẽ thấy.
+    if len(seq) >= 3 and seq[-1][1] != seq[-2][1] and seq[-1][1] not in main_prices:
+        seq[-1][1] = seq[-2][1]
     return seq
 
 
@@ -305,7 +317,16 @@ def analyse(lines_by_month):
         for x in lines:
             cell[(x.ma, x.pos, m)].append(x)
             hist[(x.ma, x.pos)].append(x)
-    seqs = {k: daily_prices(v) for k, v in hist.items()}
+    # giá chủ đạo (bán nhiều nhất) của từng món trong từng tháng, toàn hệ thống
+    w = defaultdict(Counter)
+    for m, lines in lines_by_month.items():
+        for x in lines:
+            if x.price > 0:
+                w[(x.ma, m)][x.price] += abs(x.qty) or 1
+    main = defaultdict(set)
+    for (ma, _), c in w.items():
+        main[ma].add(c.most_common(1)[0][0])
+    seqs = {k: daily_prices(v, frozenset(main[k[0]])) for k, v in hist.items()}
 
     stats = {}   # (ma,pos,m) -> dict
     changes = []
@@ -370,6 +391,75 @@ def item_rollup(changes, stats, meta, months):
             qty=qty_m, q_new=sum(c["q_new"] for c in cs), ds=ds_m,
             actual=sum(c["actual"] for c in cs), full=sum(c["full"] for c in cs)))
     out.sort(key=lambda r: (r["m"], -(r["full"])), reverse=False)
+    return out
+
+
+def odd_prices(lines_by_month, stats, changes, meta):
+    """Dòng bán ở giá KHÁC giá chính mà không phải đổi giá (bán lẻ tẻ xen kẽ giá chuẩn).
+
+    Giá 'được kỳ vọng' của (món, NH, tháng) = giá cuối tháng và giá cũ (kể cả giá trước/sau khi đổi giá).
+    Mọi dòng có đơn giá khác các giá đó được gom lại theo (tháng, món, giá lạ).
+    """
+    expected = defaultdict(set)
+    for (ma, pos, m), st in stats.items():
+        for p in (st.get("end"), st.get("base")):
+            if p:
+                expected[(ma, pos, m)].add(p)
+    for c in changes:
+        expected[(c["ma"], c["pos"], c["m"])].update((c["p0"], c["p1"]))
+    main_w = defaultdict(Counter)
+    odd = defaultdict(lambda: dict(qty=0.0, ds=0.0, bills=set(), pos=Counter(), first=None, last=None))
+    for m, xs in lines_by_month.items():
+        for x in xs:
+            if x.price <= 0:
+                continue
+            main_w[(x.ma, m)][x.price] += abs(x.qty) or 1
+            if any(abs(x.price - e) < 0.5 for e in expected[(x.ma, x.pos, m)]):
+                continue
+            o = odd[(m, x.ma, x.price)]
+            o["qty"] += x.qty
+            o["ds"] += x.ds
+            o["bills"].add(x.doc)
+            o["pos"][x.pos] += x.qty
+            o["first"] = min(o["first"] or x.date, x.date)
+            o["last"] = max(o["last"] or x.date, x.date)
+    out = []
+    for (m, ma, price), o in odd.items():
+        w = main_w[(ma, m)]
+        main_p, main_q = w.most_common(1)[0]
+        info = meta["item"].get(ma, {})
+        out.append(dict(m=m, ma=ma, ten=info.get("ten", ""), dvt=info.get("dvt", ""),
+                        nhom=nhom_of(meta, ma, m), main_p=main_p, main_q=main_q, price=price,
+                        qty=o["qty"], ds=o["ds"], n_bill=len(o["bills"]),
+                        share=o["qty"] / sum(w.values()) if sum(w.values()) else None,
+                        pos=", ".join(f"{p} ({q:,.0f})" for p, q in sorted(o["pos"].items())),
+                        first=o["first"], last=o["last"]))
+    out.sort(key=lambda r: (r["m"], r["nhom"], r["ten"], r["price"]))
+    return out
+
+
+def same_name_codes(stats, meta, m):
+    """Món cùng tên nhưng khác mã hàng, bán giá khác nhau trong tháng m (vd. menu riêng POS007)."""
+    by_name = defaultdict(dict)
+    for (ma, pos, mm), st in stats.items():
+        if mm != m or not st.get("end"):
+            continue
+        ten = meta["item"].get(ma, {}).get("ten", "")
+        d = by_name[" ".join(ten.upper().split())].setdefault(ma, dict(prices=Counter(), qty=0.0, ds=0.0, pos=[]))
+        d["prices"][st["end"]] += st["qty"]
+        d["qty"] += st["qty"]
+        d["ds"] += st["ds"]
+        d["pos"].append(pos)
+    out = []
+    for ten, codes in sorted(by_name.items()):
+        if len(codes) < 2:
+            continue
+        prices = {c: d["prices"].most_common(1)[0][0] for c, d in codes.items()}
+        if len(set(prices.values())) < 2:
+            continue
+        for c, d in sorted(codes.items(), key=lambda kv: prices[kv[0]]):
+            out.append(dict(ten=ten, ma=c, nhom=nhom_of(meta, c, m), price=prices[c],
+                            qty=d["qty"], ds=d["ds"], pos=", ".join(sorted(d["pos"]))))
     return out
 
 
@@ -474,7 +564,7 @@ def summary_text(m, items, groups, minfo, meta):
     return lines
 
 
-def build(out_path, months, minfo, stats, changes, items, groups, meta, notes):
+def build(out_path, months, minfo, stats, changes, items, groups, meta, notes, odds, same):
     wb = openpyxl.Workbook()
     pos_names = meta["pos"]
 
@@ -528,6 +618,9 @@ def build(out_path, months, minfo, stats, changes, items, groups, meta, notes):
         "• Tác động cả tháng = (giá mới − giá cũ) × toàn bộ số lượng bán trong tháng: mức doanh thu tăng thêm "
         "mỗi tháng từ nay nếu lượng bán giữ nguyên.",
         "• Tháng ghi '(đến dd/mm)' là tháng chưa đủ dữ liệu.",
+        "• Món có vài bill lẻ tẻ bán giá khác (vd. Bún tươi 11.000 xen kẽ 13.000) KHÔNG tính là đổi giá vì giá chuẩn "
+        "không đổi: xem sheet 'Giá lẻ trong tháng'. Món cùng tên nhưng khác mã hàng, giá khác nhau "
+        "(vd. Combo nấm 69.000 / 99.000 ở POS007): xem sheet 'Cùng tên khác mã'.",
         "• Chi tiết: sheet 'Món đổi giá' (theo món), 'Theo nhóm', 'Chi tiết theo NH' (từng nhà hàng), "
         "'Bảng giá theo tháng' (đơn giá – SL – DT từng món mỗi tháng).",
     ]:
@@ -734,6 +827,52 @@ def build(out_path, months, minfo, stats, changes, items, groups, meta, notes):
     if r > 3:
         wd.auto_filter.ref = f"A3:{get_column_letter(5 + len(poss))}{r}"
 
+    # ---------------- Giá lẻ trong tháng ----------------
+    wo = wb.create_sheet("Giá lẻ trong tháng")
+    wo["A1"] = ("BILL BÁN GIÁ KHÁC GIÁ CHUẨN (lẻ tẻ, xen kẽ giá chuẩn – KHÔNG phải đổi giá). "
+                "Nên kiểm tra: nhập tay sai giá, giá cũ còn trên máy POS, giá khuyến mãi...")
+    wo["A1"].font = TITLE
+    cols = ["Tháng", "Nhóm", "Mã hàng", "Tên hàng", "ĐVT", "Giá chuẩn", "SL bán giá chuẩn", "Giá lẻ",
+            "Chênh lệch", "SL bán giá lẻ", "% SL", "Doanh số giá lẻ", "Số bill", "Từ ngày", "Đến ngày",
+            "Nhà hàng (SL)"]
+    hdr(wo, 3, 1, cols, height=40)
+    r = 3
+    for o in sorted(odds, key=lambda o: (-o["m"][0], -o["m"][1], o["nhom"], o["ten"], o["price"])):
+        r += 1
+        vals = [(mname(o["m"], minfo), None), (o["nhom"], None), (o["ma"], None), (o["ten"], None),
+                (o["dvt"], None), (o["main_p"], MONEY), (o["main_q"], QTY), (o["price"], MONEY),
+                (o["price"] - o["main_p"], MONEY), (o["qty"], QTY), (o["share"], PCT), (o["ds"], MONEY),
+                (o["n_bill"], QTY), (o["first"], "dd/mm/yyyy"), (o["last"], "dd/mm/yyyy"), (o["pos"], None)]
+        for c, (v, fmt) in enumerate(vals, 1):
+            put(wo, r, c, v, fmt, fill=(UP_FILL if o["price"] > o["main_p"] else DOWN_FILL) if c == 8 else None)
+    if r == 3:
+        wo.cell(4, 1, "Không có.")
+    widths(wo, [20, 22, 12, 38, 7, 11, 10, 11, 11, 10, 8, 13, 8, 11, 11, 40])
+    wo.freeze_panes = "E4"
+    wo.auto_filter.ref = f"A3:{get_column_letter(len(cols))}{max(r, 4)}"
+
+    # ---------------- Cùng tên khác mã ----------------
+    wc = wb.create_sheet("Cùng tên khác mã")
+    wc["A1"] = (f"MÓN CÙNG TÊN NHƯNG KHÁC MÃ HÀNG, GIÁ KHÁC NHAU – {mname(last_m, minfo)} "
+                "(là 2 mặt hàng riêng, không phải đổi giá)")
+    wc["A1"].font = TITLE
+    hdr(wc, 3, 1, ["Tên hàng", "Mã hàng", "Nhóm", "Giá", "SL bán", "Doanh số", "Nhà hàng bán"])
+    r = 3
+    prev = None
+    for o in same:
+        r += 1
+        fill = SUB_FILL if o["ten"] != prev and (r % 2 == 0) else None
+        for c, (v, fmt) in enumerate([(o["ten"], None), (o["ma"], None), (o["nhom"], None), (o["price"], MONEY),
+                                      (o["qty"], QTY), (o["ds"], MONEY), (o["pos"], None)], 1):
+            put(wc, r, c, v, fmt)
+        if o["ten"] == prev:
+            wc.cell(r, 1).font = Font(color="808080")
+        prev = o["ten"]
+    if r == 3:
+        wc.cell(4, 1, "Không có.")
+    widths(wc, [40, 12, 22, 11, 10, 14, 60])
+    wc.freeze_panes = "A4"
+
     # ---------------- Ghi chú ----------------
     wn = wb.create_sheet("Ghi chú")
     wn["A1"] = "NGUỒN DỮ LIỆU & CÁCH TÍNH"
@@ -786,7 +925,11 @@ def main(argv=None):
     for m in reversed(months):
         for s in summary_text(m, items, groups, minfo, meta):
             print(s)
-    build(out, months, minfo, stats, changes, items, groups, meta, notes)
+    odds = odd_prices(lines, stats, changes, meta)
+    same = same_name_codes(stats, meta, months[-1])
+    print(f"\nGiá lẻ (không phải đổi giá): {len({(o['m'], o['ma']) for o in odds})} món-tháng; "
+          f"cùng tên khác mã: {len({o['ten'] for o in same})} tên.")
+    build(out, months, minfo, stats, changes, items, groups, meta, notes, odds, same)
     print(f"\nĐã tạo: {out}")
     return 0
 
