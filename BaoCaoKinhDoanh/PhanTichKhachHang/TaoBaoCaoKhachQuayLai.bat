@@ -44,7 +44,7 @@ echo.
 if "%~1"=="" (
     %PY% "%~dp0tao_bao_cao_khach_quay_lai.py"
 ) else (
-    %PY% "%~dp0tao_bao_cao_khach_quay_lai.py" "%~1" "%~1\BaoCao_KhachQuayLai.xlsx"
+    %PY% "%~dp0tao_bao_cao_khach_quay_lai.py" "%~1" "%~dp0BaoCao_KhachQuayLai.xlsx"
 )
 if errorlevel 1 (
     echo.
