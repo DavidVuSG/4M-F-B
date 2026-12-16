@@ -5,10 +5,16 @@ Cách dùng (chạy trong thư mục PhanTichKhachHang):
 
 Mặc định đọc các file cùng thư mục với script và ghi BaoCao_KhachQuayLai.xlsx.
 
+Phân khúc khách (mỗi bill trong Sổ BH thuộc 1 nhóm):
+  * Công ty / tổ chức – có MST 10/13 số → nhận diện theo MST, đo được quay lại
+  * Cá nhân / hộ KD lấy HĐ – MST 12 số (CCCD) hoặc 9 số → nhận diện theo MST
+  * Khách lẻ có thẻ thành viên – nhận diện theo SĐT
+  * Khách lẻ ẩn danh – không HĐ, không thẻ → chỉ báo cáo quy mô, KHÔNG đo được quay lại
+
 Nguồn dữ liệu (xuất từ phần mềm POS, cùng một kỳ):
   * MemberTransationHistory.xlsx  – lịch sử giao dịch thành viên (từng bill của từng thẻ)  [BẮT BUỘC]
   * MemberTransactionHistory.xlsx – danh sách thẻ (ngày phát hành) → tách khách cũ / mới   [tuỳ chọn]
-  * SoBH.xlsx                     – sổ chi tiết bán hàng → tổng bill toàn hệ thống (độ phủ) [tuỳ chọn]
+  * SoBH.xlsx                     – sổ chi tiết bán hàng → toàn hệ thống, khách công ty (MST) [tuỳ chọn]
 
 Định nghĩa:
   * 1 "lượt đến" = 1 ngày có giao dịch (nhiều bill cùng ngày tính 1 lượt, tránh đếm trùng tách bill).
@@ -182,17 +188,69 @@ def doc_the(path: str) -> dict[str, date]:
     return out
 
 
-def doc_sobh(path: str) -> dict[str, set[str]]:
-    """{chi nhánh: tập số chứng từ} từ sổ bán hàng."""
+@dataclass
+class SoBill:
+    """1 chứng từ bán hàng trong Sổ BH (gộp các dòng hàng)."""
+    so_ct: str
+    ngay: date
+    ten_kh: str
+    mst: str
+    tien: float = 0.0
+    la_thanh_vien: bool = False
+
+    @property
+    def chi_nhanh(self) -> str:
+        return Bill(self.so_ct, datetime.now(), 0, 0).chi_nhanh
+
+    @property
+    def an_danh(self) -> bool:
+        return not self.mst and self.ten_kh.lower().startswith("khách lẻ")
+
+    @property
+    def khach_id(self) -> str | None:
+        """Mã nhận diện khách: MST, hoặc tên (khách có tên nhưng không MST); None nếu ẩn danh."""
+        if self.mst:
+            return self.mst
+        return None if self.an_danh else "TÊN:" + re.sub(r"\s+", " ", self.ten_kh.upper()).strip()
+
+    @property
+    def phan_khuc(self) -> str:
+        if self.mst:
+            so = re.sub(r"\D", "", self.mst)
+            return PK_CA_NHAN if len(so) in (9, 12) else PK_CONG_TY
+        if not self.an_danh:
+            return PK_CONG_TY  # tổ chức ghi tên trên hoá đơn nhưng không có MST (vd: Công đoàn)
+        return PK_THANH_VIEN if self.la_thanh_vien else PK_AN_DANH
+
+
+PK_CONG_TY = "Công ty / tổ chức (có MST)"
+PK_CA_NHAN = "Cá nhân / hộ KD lấy HĐ (MST 12 số)"
+PK_THANH_VIEN = "Khách lẻ có thẻ thành viên"
+PK_AN_DANH = "Khách lẻ ẩn danh (không HĐ, không thẻ)"
+PHAN_KHUC = [PK_CONG_TY, PK_CA_NHAN, PK_THANH_VIEN, PK_AN_DANH]
+
+
+def doc_sobh(path: str) -> dict[str, SoBill]:
+    """{số chứng từ: SoBill} từ sổ chi tiết bán hàng."""
     wb = openpyxl.load_workbook(path, read_only=True)
     ws = wb.active
     hdr, col = find_header(ws, "Số chứng từ")
-    c = col["Số chứng từ"]
-    out: dict[str, set[str]] = defaultdict(set)
+    c_ct, c_ngay = col["Số chứng từ"], col["Ngày chứng từ"]
+    c_ten, c_mst = col["Tên khách hàng"], col["Mã số thuế"]
+    c_tien = col.get("Tổng thanh toán")
+    out: dict[str, SoBill] = {}
     for r in ws.iter_rows(min_row=hdr + 1, values_only=True):
-        v = r[c]
-        if v:
-            out[Bill(str(v).strip(), datetime.now(), 0, 0).chi_nhanh].add(str(v).strip())
+        v = r[c_ct]
+        if not v:
+            continue
+        so = str(v).strip()
+        b = out.get(so)
+        if b is None:
+            ngay = parse_dt(r[c_ngay])
+            b = out[so] = SoBill(so, ngay.date() if ngay else None, str(r[c_ten] or "").strip(),
+                                 str(r[c_mst] or "").strip())
+        if c_tien is not None:
+            b.tien += float(r[c_tien] or 0)
     wb.close()
     return out
 
@@ -225,6 +283,27 @@ def thang(d: date) -> tuple[int, int]:
 
 def nhan_thang(t: tuple[int, int]) -> str:
     return f"T{t[1]:02d}/{t[0]}"
+
+
+def cohort_table(group: list[Member], months: list[tuple]) -> tuple[list, list, list]:
+    """(headers, rows, formats) bảng cohort tháng N → N+k cho một nhóm khách."""
+    by_month: dict[tuple, set[str]] = {t: set() for t in months}
+    by_ma = {m.ma + "|" + m.ten: m for m in group}
+    for key, m in by_ma.items():
+        for d in m.ngay_den:
+            if thang(d) in by_month:
+                by_month[thang(d)].add(key)
+    hdr = ["Tháng (N)", "Số khách"] + [f"N+{k}" for k in range(1, len(months))] + ["Quay lại trong cùng tháng"]
+    rows = []
+    for i, t in enumerate(months):
+        base = by_month[t]
+        row = [nhan_thang(t), len(base)]
+        for k in range(1, len(months)):
+            row.append(ty_le(len(base & by_month[months[i + k]]), len(base)) if i + k < len(months) else None)
+        same = sum(1 for key in base if sum(1 for d in by_ma[key].ngay_den if thang(d) == t) >= 2)
+        row.append(ty_le(same, len(base)))
+        rows.append(row)
+    return hdr, rows, [None, NUM] + [PCT] * len(months)
 
 
 # ======================================================================
@@ -275,11 +354,29 @@ def main() -> None:
         for m in members:
             m.ngay_phat_hanh = the.get(m.ma)
 
-    sobh: dict[str, set[str]] = {}
+    sobh: dict[str, set[str]] = defaultdict(set)   # {chi nhánh: số chứng từ}
+    sbills: dict[str, SoBill] = {}
     p_sobh = os.path.join(folder, FILE_SOBH)
     if os.path.exists(p_sobh):
         print(f"Đọc {FILE_SOBH} (file lớn, chờ chút) ...")
-        sobh = doc_sobh(p_sobh)
+        sbills = doc_sobh(p_sobh)
+        member_bill_set = {b.so_bill for m in members for b in m.bills}
+        for b in sbills.values():
+            sobh[b.chi_nhanh].add(b.so_ct)
+            b.la_thanh_vien = b.so_ct in member_bill_set
+    sobh = dict(sobh)
+
+    # Khách nhận diện qua hoá đơn (MST / tên trên HĐ) → dựng như "thành viên" để dùng chung cách tính
+    khach_hd: dict[str, Member] = {}
+    for b in sbills.values():
+        kid = b.khach_id
+        if kid is None or b.ngay is None:
+            continue
+        k = khach_hd.get(kid)
+        if k is None:
+            k = khach_hd[kid] = Member(b.mst or "(không MST)", b.ten_kh, b.phan_khuc)
+        k.bills.append(Bill(b.so_ct, datetime.combine(b.ngay, datetime.min.time()), 0, b.tien))
+    khach_hd_list = list(khach_hd.values())
 
     all_days = [d for m in members for d in m.ngay_den]
     dau_ky, cuoi_ky = min(all_days), max(all_days)
@@ -299,9 +396,10 @@ def main() -> None:
     # ---------------- 1. Tổng quan ----------------
     ws = wb.active
     ws.title = "Tổng quan"
-    title(ws, "BÁO CÁO TỶ LỆ KHÁCH QUAY LẠI (khách thành viên)", f"Kỳ dữ liệu: {ky_txt}")
+    title(ws, "BÁO CÁO TỶ LỆ KHÁCH QUAY LẠI", f"Kỳ dữ liệu: {ky_txt}")
     gaps = [(m.ngay_den[1] - m.ngay_den[0]).days for m in members if m.quay_lai]
     kpi = [
+        ["— KHÁCH THÀNH VIÊN (theo SĐT) —", None, None],
         ["Số khách thành viên có giao dịch", tong["so_khach"], NUM],
         ["Số khách quay lại (≥ 2 lượt đến)", tong["quay_lai"], NUM],
         ["TỶ LỆ KHÁCH QUAY LẠI", tong["ty_le"], PCT],
@@ -327,13 +425,22 @@ def main() -> None:
             kpi.append([f"Tỷ lệ quay lại – {loai}", g["ty_le"], PCT])
     if sobh:
         kpi += [
+            ["— TOÀN HỆ THỐNG (Sổ BH) —", None, None],
             ["Tổng bill toàn hệ thống (Sổ BH)", tong_bill_ht, NUM],
             ["Bill có quẹt thẻ thành viên", len(member_bills), NUM],
             ["ĐỘ PHỦ thẻ thành viên (% bill)", ty_le(len(member_bills), tong_bill_ht), PCT],
         ]
+    if khach_hd_list:
+        nd = sum(1 for b in sbills.values() if b.phan_khuc != PK_AN_DANH)
+        kpi.append(["% bill nhận diện được khách (thẻ / MST)", ty_le(nd, len(sbills)), PCT])
+        for pk, lab in ((PK_CONG_TY, "công ty / tổ chức"), (PK_CA_NHAN, "cá nhân lấy HĐ")):
+            g = nhom([k for k in khach_hd_list if k.hang == pk])
+            kpi += [[f"Số khách {lab} (theo MST)", g["so_khach"], NUM],
+                    [f"TỶ LỆ QUAY LẠI – {lab.upper()}", g["ty_le"], PCT]]
     ws_table(ws, 4, ["Chỉ số", "Giá trị"], [[k, v] for k, v, _ in kpi], widths=[48, 20])
     for i, (k, _, f) in enumerate(kpi, 5):
-        ws.cell(i, 2).number_format = f
+        if f:
+            ws.cell(i, 2).number_format = f
         if k.isupper() or k.startswith("TỶ LỆ") or k.startswith("ĐỘ PHỦ"):
             ws.cell(i, 1).font = ws.cell(i, 2).font = BOLD
             ws.cell(i, 1).fill = ws.cell(i, 2).fill = GOOD_FILL
@@ -344,7 +451,8 @@ def main() -> None:
         "• Khách quay lại = có ≥ 2 lượt đến trong kỳ.",
         "• Khách cũ = thẻ phát hành trước đầu kỳ; khách mới = thẻ làm trong kỳ.",
         "Giới hạn:",
-        "• Chỉ đo được khách CÓ quẹt thẻ thành viên – khách lẻ không có mã định danh.",
+        "• Đo được khách có thẻ thành viên (SĐT) và khách lấy hoá đơn (MST).",
+        "• Khách lẻ không thẻ, không lấy HĐ là ẩn danh – không đo được quay lại (xem sheet Phân khúc khách).",
         "• Kỳ ngắn làm tỷ lệ thấp hơn thực tế (khách đến cuối kỳ chưa kịp quay lại).",
         "• Tăng độ phủ (thu SĐT / tích điểm mọi bill) để con số đại diện cho toàn hệ thống.",
     ]
@@ -352,26 +460,73 @@ def main() -> None:
         ws.cell(r, 1, t).font = BOLD if t.endswith(":") else NOTE_FONT
         r += 1
 
+    # ---------------- 1b. Phân khúc khách (toàn hệ thống, từ Sổ BH) ----------------
+    if sbills:
+        ws = wb.create_sheet("Phân khúc khách")
+        title(ws, "Toàn hệ thống theo phân khúc khách (Sổ bán hàng)",
+              "Mỗi bill thuộc đúng 1 phân khúc. Bill có cả thẻ thành viên và HĐ công ty được xếp vào nhóm có HĐ.")
+        tong_tien_ht = sum(b.tien for b in sbills.values())
+        grp_kh = {PK_CONG_TY: [k for k in khach_hd_list if k.hang == PK_CONG_TY],
+                  PK_CA_NHAN: [k for k in khach_hd_list if k.hang == PK_CA_NHAN],
+                  PK_THANH_VIEN: members}
+        rows = []
+        for pk in PHAN_KHUC:
+            bs = [b for b in sbills.values() if b.phan_khuc == pk]
+            tien = sum(b.tien for b in bs)
+            row = [pk, len(bs), ty_le(len(bs), len(sbills)), tien, ty_le(tien, tong_tien_ht), ty_le(tien, len(bs))]
+            if pk in grp_kh:
+                g = nhom(grp_kh[pk])
+                row += [g["so_khach"], g["quay_lai"], g["ty_le"], g["ty_trong_dt"]]
+            else:
+                row += ["Không nhận diện được", None, None, None]
+            rows.append(row)
+        rows.append(["TỔNG", len(sbills), 1.0, tong_tien_ht, 1.0, ty_le(tong_tien_ht, len(sbills)),
+                     None, None, None, None])
+        last = ws_table(ws, 4, ["Phân khúc", "Số bill", "% bill", "Doanh thu (tổng thanh toán)", "% doanh thu",
+                                "Giá trị bill TB", "Số khách nhận diện", "Quay lại", "Tỷ lệ quay lại",
+                                "% DT từ khách quay lại"], rows,
+                        [None, NUM, PCT, NUM, PCT, NUM, NUM, NUM, PCT, PCT],
+                        [40, 10, 9, 20, 11, 14, 14, 10, 12, 14])
+        for j in range(1, 11):
+            ws.cell(last, j).font = BOLD
+        r = last + 2
+        nhan_dien = sum(1 for b in sbills.values() if b.phan_khuc != PK_AN_DANH)
+        for t in [
+            f"• Bill nhận diện được khách: {nhan_dien:,}/{len(sbills):,} = {ty_le(nhan_dien, len(sbills)):.1%}. "
+            "Phần còn lại là khách lẻ ẩn danh – không đo được quay lại.",
+            "• Thành viên: nhận diện theo SĐT (số khách & tỷ lệ quay lại tính trên toàn bộ bill thẻ, kể cả bill có HĐ).",
+            "• Công ty / cá nhân lấy HĐ: nhận diện theo MST (chi nhánh công ty có MST riêng được tính là 1 khách).",
+            "• MST 12 số (CCCD) / 9 số = cá nhân, hộ kinh doanh; MST 10 / 13 số = công ty, tổ chức.",
+        ]:
+            ws.cell(r, 1, t).font = NOTE_FONT
+            r += 1
+        # theo chi nhánh × phân khúc
+        r += 1
+        ws.cell(r, 1, "Cơ cấu bill theo chi nhánh").font = BOLD
+        rows = []
+        for cn in sorted(sobh):
+            bs = [b for b in sbills.values() if b.chi_nhanh == cn]
+            rows.append([cn, len(bs)] + [ty_le(sum(1 for b in bs if b.phan_khuc == pk), len(bs)) for pk in PHAN_KHUC])
+        ws_table(ws, r + 1, ["Chi nhánh", "Số bill"] + PHAN_KHUC, rows, [None, NUM] + [PCT] * 4)
+        for j in range(3, 7):
+            ws.cell(r + 1, j).alignment = Alignment(wrap_text=True, horizontal="center")
+        ws.row_dimensions[r + 1].height = 45
+
     # ---------------- 2. Cohort theo tháng ----------------
     ws = wb.create_sheet("Cohort tháng")
     title(ws, "Cohort: khách của tháng N quay lại ở các tháng sau",
           "Tỷ lệ = số khách tháng N có đến lại ở tháng N+k / số khách tháng N")
-    by_month: dict[tuple, set[str]] = {t: set() for t in months}
-    for m in members:
-        for d in m.ngay_den:
-            by_month[thang(d)].add(m.ma)
-    hdr = ["Tháng (N)", "Số khách"] + [f"N+{k}" for k in range(1, len(months))] + ["Quay lại trong cùng tháng"]
-    rows = []
-    mem_by_ma = {m.ma: m for m in members}
-    for i, t in enumerate(months):
-        base = by_month[t]
-        row = [nhan_thang(t), len(base)]
-        for k in range(1, len(months)):
-            row.append(ty_le(len(base & by_month[months[i + k]]), len(base)) if i + k < len(months) else None)
-        same = sum(1 for ma in base if sum(1 for d in mem_by_ma[ma].ngay_den if thang(d) == t) >= 2)
-        row.append(ty_le(same, len(base)))
-        rows.append(row)
-    ws_table(ws, 4, hdr, rows, [None, NUM] + [PCT] * len(months), [14, 12] + [12] * (len(months) - 1) + [16])
+    r = 4
+    cohort_groups = [("KHÁCH THÀNH VIÊN (theo SĐT)", members)]
+    if khach_hd_list:
+        cohort_groups.append(("KHÁCH CÔNG TY / TỔ CHỨC (theo MST)",
+                              [k for k in khach_hd_list if k.hang == PK_CONG_TY]))
+        cohort_groups.append(("CÁ NHÂN / HỘ KD LẤY HOÁ ĐƠN (theo MST)",
+                              [k for k in khach_hd_list if k.hang == PK_CA_NHAN]))
+    for name, grp in cohort_groups:
+        ws.cell(r, 1, name).font = BOLD
+        r = ws_table(ws, r + 1, *cohort_table(grp, months),
+                     widths=[14, 12] + [12] * (len(months) - 1) + [16]) + 3
 
     # ---------------- 3. Khách cũ / mới ----------------
     if the:
@@ -475,6 +630,23 @@ def main() -> None:
     ws.freeze_panes = "C4"
     ws.auto_filter.ref = f"A3:O{last}"
 
+    # ---------------- 7b. Danh sách khách công ty / lấy HĐ ----------------
+    if khach_hd_list:
+        ws = wb.create_sheet("DS khách HĐ")
+        title(ws, "Khách công ty / cá nhân lấy hoá đơn (theo MST), sắp theo số lượt đến")
+        rows = []
+        for k in sorted(khach_hd_list, key=lambda k: (-k.so_luot, -k.tong_tien)):
+            d = k.ngay_den
+            rows.append([k.ma, k.ten, k.hang, k.so_luot, len(k.bills), k.tong_tien,
+                         ty_le(k.tong_tien, len(k.bills)), d[0], d[-1], k.chi_nhanh_chinh,
+                         ", ".join(sorted({b.chi_nhanh for b in k.bills})), "Có" if k.quay_lai else ""])
+        last = ws_table(ws, 3, ["MST", "Tên khách", "Phân khúc", "Số lượt đến", "Số bill", "Tổng thanh toán",
+                                "Bill TB", "Lần đầu", "Lần cuối", "Chi nhánh chính", "Các chi nhánh", "Quay lại"],
+                        rows, [None, None, None, NUM, NUM, NUM, NUM, "dd/mm/yyyy", "dd/mm/yyyy", None, None, None],
+                        [16, 50, 30, 10, 8, 16, 14, 12, 12, 12, 22, 9])
+        ws.freeze_panes = "C4"
+        ws.auto_filter.ref = f"A3:L{last}"
+
     # ---------------- 8. Chi tiết bill ----------------
     ws = wb.create_sheet("Chi tiết bill")
     rows = [[m.ma, m.ten, b.so_bill, b.ngay, b.chi_nhanh, b.so_khach, b.tien]
@@ -491,6 +663,11 @@ def main() -> None:
     if sobh:
         print(f"Độ phủ thẻ: {len(member_bills):,}/{tong_bill_ht:,} bill = "
               f"{len(member_bills) / tong_bill_ht:.1%}")
+    if khach_hd_list:
+        g = nhom([k for k in khach_hd_list if k.hang == PK_CONG_TY])
+        print(f"Khách công ty (MST): {g['so_khach']:,} | quay lại: {g['quay_lai']:,} | TỶ LỆ: {g['ty_le']:.1%}")
+        an = sum(1 for b in sbills.values() if b.phan_khuc == PK_AN_DANH)
+        print(f"Khách lẻ ẩn danh: {an:,} bill ({an / len(sbills):.1%}) – không đo được quay lại")
     print(f"Đã ghi: {out}")
 
 
