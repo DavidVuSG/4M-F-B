@@ -68,7 +68,8 @@ class Bill:
     so_bill: str
     ngay: datetime
     so_khach: int
-    tien: float
+    tien: float            # doanh thu dùng trong báo cáo (511 nếu có Sổ BH, ngược lại tiền POS)
+    tien_pos: float = 0.0  # "Tổng tiền" theo POS thành viên (khách trả, gồm VAT)
 
     @property
     def chi_nhanh(self) -> str:
@@ -195,7 +196,9 @@ class SoBill:
     ngay: date
     ten_kh: str
     mst: str
-    tien: float = 0.0
+    tien: float = 0.0        # doanh thu 511 = Doanh số bán (trước chiết khấu, chưa VAT)
+    tong_tt: float = 0.0     # Tổng thanh toán (sau chiết khấu, gồm VAT) – dùng đối chiếu với POS
+    chiet_khau: float = 0.0
     la_thanh_vien: bool = False
     dien_giai: str = ""
 
@@ -238,7 +241,9 @@ def doc_sobh(path: str) -> dict[str, SoBill]:
     hdr, col = find_header(ws, "Số chứng từ")
     c_ct, c_ngay = col["Số chứng từ"], col["Ngày chứng từ"]
     c_ten, c_mst = col["Tên khách hàng"], col["Mã số thuế"]
-    c_tien = col.get("Tổng thanh toán")
+    c_ds = col["Doanh số bán"]
+    c_ck = col.get("Chiết khấu")
+    c_tt = col.get("Tổng thanh toán")
     c_dg = col.get("Diễn giải chung")
     out: dict[str, SoBill] = {}
     for r in ws.iter_rows(min_row=hdr + 1, values_only=True):
@@ -252,8 +257,11 @@ def doc_sobh(path: str) -> dict[str, SoBill]:
             b = out[so] = SoBill(so, ngay.date() if ngay else None, str(r[c_ten] or "").strip(),
                                  str(r[c_mst] or "").strip(),
                                  dien_giai=str(r[c_dg] or "").strip() if c_dg is not None else "")
-        if c_tien is not None:
-            b.tien += float(r[c_tien] or 0)
+        b.tien += float(r[c_ds] or 0)
+        if c_ck is not None:
+            b.chiet_khau += float(r[c_ck] or 0)
+        if c_tt is not None:
+            b.tong_tt += float(r[c_tt] or 0)
     wb.close()
     return out
 
@@ -369,6 +377,12 @@ def main() -> None:
         for b in sbills.values():
             sobh[b.chi_nhanh].add(b.so_ct)
             b.la_thanh_vien = b.so_ct in member_bill_set
+        # Doanh thu hội viên lấy theo 511 của bill đã ghép trong Sổ BH.
+        # Bill bị gộp (không có trong Sổ BH) = 0, vì doanh thu đã nằm trong bill nhận gộp.
+        for m in members:
+            for b in m.bills:
+                b.tien_pos = b.tien
+                b.tien = sbills[b.so_bill].tien if b.so_bill in sbills else 0.0
     sobh = dict(sobh)
 
     # Khách nhận diện qua hoá đơn (MST / tên trên HĐ) → dựng như "thành viên" để dùng chung cách tính
@@ -412,7 +426,8 @@ def main() -> None:
         ["Tỷ lệ đến ≥ 3 lượt", ty_le(sum(1 for m in members if m.so_luot >= 3), tong["so_khach"]), PCT],
         ["Số lượt đến trung bình / khách", ty_le(sum(m.so_luot for m in members), tong["so_khach"]), "0.00"],
         ["Khoảng cách lần 1 → lần 2 (trung vị, ngày)", statistics.median(gaps) if gaps else None, "0"],
-        ["Doanh thu khách thành viên", tong["doanh_thu"], NUM],
+        ["Doanh thu 511 khách thành viên" if sbills else "Doanh thu khách thành viên (POS, gồm VAT)",
+         tong["doanh_thu"], NUM],
         ["  trong đó từ khách quay lại", tong["dt_quay_lai"], NUM],
         ["  tỷ trọng doanh thu khách quay lại", tong["ty_trong_dt"], PCT],
         ["Chi tiêu TB / khách quay lại", ty_le(tong["dt_quay_lai"], tong["quay_lai"]), NUM],
@@ -432,6 +447,7 @@ def main() -> None:
         kpi += [
             ["— TOÀN HỆ THỐNG (Sổ BH) —", None, None],
             ["Tổng bill toàn hệ thống (Sổ BH)", tong_bill_ht, NUM],
+            ["Doanh thu 511 toàn hệ thống", sum(b.tien for b in sbills.values()), NUM],
             ["Bill có quẹt thẻ thành viên", len(member_bills), NUM],
             ["ĐỘ PHỦ thẻ thành viên (% bill)", ty_le(len(member_bills), tong_bill_ht), PCT],
         ]
@@ -452,6 +468,8 @@ def main() -> None:
     r = 6 + len(kpi)
     notes = [
         "Định nghĩa:",
+        "• Doanh thu = doanh thu 511 (Doanh số bán trong Sổ BH: TRƯỚC chiết khấu, CHƯA VAT).",
+        "• Doanh thu hội viên lấy theo số bill đã ghép trong Sổ BH; bill bị gộp tính vào bill nhận gộp.",
         "• 1 lượt đến = 1 ngày có giao dịch (nhiều bill cùng ngày tính 1 lượt).",
         "• Khách quay lại = có ≥ 2 lượt đến trong kỳ.",
         "• Khách cũ = thẻ phát hành trước đầu kỳ; khách mới = thẻ làm trong kỳ.",
@@ -487,7 +505,7 @@ def main() -> None:
             rows.append(row)
         rows.append(["TỔNG", len(sbills), 1.0, tong_tien_ht, 1.0, ty_le(tong_tien_ht, len(sbills)),
                      None, None, None, None])
-        last = ws_table(ws, 4, ["Phân khúc", "Số bill", "% bill", "Doanh thu (tổng thanh toán)", "% doanh thu",
+        last = ws_table(ws, 4, ["Phân khúc", "Số bill", "% bill", "Doanh thu 511", "% doanh thu",
                                 "Giá trị bill TB", "Số khách nhận diện", "Quay lại", "Tỷ lệ quay lại",
                                 "% DT từ khách quay lại"], rows,
                         [None, NUM, PCT, NUM, PCT, NUM, NUM, NUM, PCT, PCT],
@@ -537,7 +555,7 @@ def main() -> None:
                 dong("  – công ty / cá nhân lấy HĐ (có MST hoặc tên)", [b for b in khv if not b.an_danh]),
                 dong("  – khách lẻ ẩn danh", [b for b in khv if b.an_danh]),
                 dong("TỔNG", list(sbills.values()))]
-        last = ws_table(ws, 4, ["Nhóm bill", "Số bill", "% bill", "Doanh thu (tổng thanh toán)", "% doanh thu",
+        last = ws_table(ws, 4, ["Nhóm bill", "Số bill", "% bill", "Doanh thu 511", "% doanh thu",
                                 "Giá trị bill TB"], rows, [None, NUM, PCT, NUM, PCT, NUM], [46, 10, 9, 22, 11, 14])
         for rr in (5, 8, last):
             for j in range(1, 7):
@@ -545,8 +563,8 @@ def main() -> None:
         r = last + 2
         # kiểm tra ghép
         khong_thay = sorted(set(bill_hv) - set(sbills))
-        lech = [(so, bill_hv[so][0], bill_hv[so][1].tien, sbills[so].tien) for so in bill_hv
-                if so in sbills and abs(bill_hv[so][1].tien - sbills[so].tien) > 1000]
+        lech = [(so, bill_hv[so][0], bill_hv[so][1].tien_pos, sbills[so].tong_tt) for so in bill_hv
+                if so in sbills and abs(bill_hv[so][1].tien_pos - sbills[so].tong_tt) > 1000]
         ws.cell(r, 1, "Kiểm tra ghép số bill").font = BOLD
         chk = [["Bill trong lịch sử thành viên", len(bill_hv)],
                ["  ghép được với Sổ BH", len(bill_hv) - len(khong_thay)],
@@ -561,21 +579,21 @@ def main() -> None:
                 for b in sbills.values():
                     if so in b.dien_giai:
                         return f"{b.so_ct} (diễn giải: gộp bill)"
-                tien = bill_hv[so][1].tien
+                tien = bill_hv[so][1].tien_pos
                 for so2, _, a, bb in lech:
                     if so2[:2] == so[:2] and abs((bb - a) - tien) <= 1000:
                         return f"{so2} (lệch đúng số tiền)"
                 return None
 
-            r = ws_table(ws, r + 1, ["Số bill", "Mã thẻ", "Tên hội viên", "Ngày giờ", "Tiền (POS)",
+            r = ws_table(ws, r + 1, ["Số bill", "Mã thẻ", "Tên hội viên", "Ngày giờ", "Tiền POS (gồm VAT)",
                                      "Có thể đã gộp vào bill"],
-                         [[so, bill_hv[so][0].ma, bill_hv[so][0].ten, bill_hv[so][1].ngay, bill_hv[so][1].tien,
+                         [[so, bill_hv[so][0].ma, bill_hv[so][0].ten, bill_hv[so][1].ngay, bill_hv[so][1].tien_pos,
                            gop_vao(so)] for so in khong_thay],
                          [None, None, None, "dd/mm/yyyy hh:mm", NUM, None]) + 2
         if lech:
             ws.cell(r, 1, "Bill lệch tiền giữa POS thành viên và Sổ BH (top 50 theo mức lệch)").font = BOLD
             lech.sort(key=lambda x: -abs(x[2] - x[3]))
-            r = ws_table(ws, r + 1, ["Số bill", "Mã thẻ", "Tên hội viên", "Tiền POS", "Tiền Sổ BH", "Chênh lệch"],
+            r = ws_table(ws, r + 1, ["Số bill", "Mã thẻ", "Tên hội viên", "Tiền POS (gồm VAT)", "Tổng thanh toán Sổ BH", "Chênh lệch"],
                          [[so, m.ma, m.ten, a, b, a - b] for so, m, a, b in lech[:50]],
                          [None, None, None, NUM, NUM, NUM]) + 2
         # theo chi nhánh
@@ -729,7 +747,7 @@ def main() -> None:
             rows.append([k.ma, k.ten, k.hang, k.so_luot, len(k.bills), k.tong_tien,
                          ty_le(k.tong_tien, len(k.bills)), d[0], d[-1], k.chi_nhanh_chinh,
                          ", ".join(sorted({b.chi_nhanh for b in k.bills})), "Có" if k.quay_lai else ""])
-        last = ws_table(ws, 3, ["MST", "Tên khách", "Phân khúc", "Số lượt đến", "Số bill", "Tổng thanh toán",
+        last = ws_table(ws, 3, ["MST", "Tên khách", "Phân khúc", "Số lượt đến", "Số bill", "Doanh thu 511",
                                 "Bill TB", "Lần đầu", "Lần cuối", "Chi nhánh chính", "Các chi nhánh", "Quay lại"],
                         rows, [None, None, None, NUM, NUM, NUM, NUM, "dd/mm/yyyy", "dd/mm/yyyy", None, None, None],
                         [16, 50, 30, 10, 8, 16, 14, 12, 12, 12, 22, 9])
@@ -742,26 +760,30 @@ def main() -> None:
         rows = []
         for b in sorted(sbills.values(), key=lambda b: (b.ngay or date.min, b.so_ct)):
             m, pb = bill_hv.get(b.so_ct, (None, None))
-            rows.append([b.so_ct, b.ngay, b.chi_nhanh, b.ten_kh, b.mst or None, b.tien, b.phan_khuc,
-                         "Có" if m else "Không", m.ma if m else None, m.ten if m else None,
-                         m.hang if m else None, pb.tien if pb else None,
-                         (pb.tien - b.tien) if pb else None])
-        last = ws_table(ws, 1, ["Số bill", "Ngày", "Chi nhánh", "Tên khách (Sổ BH)", "MST", "Tổng thanh toán",
+            rows.append([b.so_ct, b.ngay, b.chi_nhanh, b.ten_kh, b.mst or None, b.tien, b.chiet_khau,
+                         b.tong_tt, b.phan_khuc, "Có" if m else "Không", m.ma if m else None,
+                         m.ten if m else None, m.hang if m else None, pb.tien_pos if pb else None,
+                         (pb.tien_pos - b.tong_tt) if pb else None])
+        last = ws_table(ws, 1, ["Số bill", "Ngày", "Chi nhánh", "Tên khách (Sổ BH)", "MST",
+                                "Doanh thu 511", "Chiết khấu", "Tổng thanh toán (gồm VAT)",
                                 "Phân khúc", "Hội viên?", "Mã thẻ / SĐT", "Tên hội viên", "Hạng thẻ",
-                                "Tiền theo POS thành viên", "Chênh lệch"], rows,
-                        [None, "dd/mm/yyyy", None, None, None, NUM, None, None, None, None, None, NUM, NUM],
-                        [11, 11, 9, 40, 15, 15, 34, 9, 13, 20, 10, 14, 12])
+                                "Tiền POS thành viên (gồm VAT)", "Chênh lệch POS – Tổng TT"], rows,
+                        [None, "dd/mm/yyyy", None, None, None, NUM, NUM, NUM, None, None, None, None, None,
+                         NUM, NUM],
+                        [11, 11, 9, 40, 15, 15, 13, 15, 34, 9, 13, 20, 10, 15, 14])
         ws.freeze_panes = "B2"
-        ws.auto_filter.ref = f"A1:M{last}"
+        ws.auto_filter.ref = f"A1:O{last}"
 
     # ---------------- 8. Chi tiết bill ----------------
     ws = wb.create_sheet("Chi tiết bill")
-    rows = [[m.ma, m.ten, b.so_bill, b.ngay, b.chi_nhanh, b.so_khach, b.tien]
+    rows = [[m.ma, m.ten, b.so_bill, b.ngay, b.chi_nhanh, b.so_khach, b.tien, b.tien_pos or b.tien]
             for m in members for b in sorted(m.bills, key=lambda b: b.ngay)]
-    last = ws_table(ws, 1, ["Mã thẻ / SĐT", "Tên", "Số bill", "Ngày giờ", "Chi nhánh", "Số khách", "Tiền"],
-                    rows, [None, None, None, "dd/mm/yyyy hh:mm", None, NUM, NUM], [14, 24, 12, 17, 10, 9, 14])
+    last = ws_table(ws, 1, ["Mã thẻ / SĐT", "Tên", "Số bill", "Ngày giờ", "Chi nhánh", "Số khách",
+                            "Doanh thu 511" if sbills else "Tiền POS", "Tiền POS (gồm VAT)"],
+                    rows, [None, None, None, "dd/mm/yyyy hh:mm", None, NUM, NUM, NUM],
+                    [14, 24, 12, 17, 10, 9, 14, 14])
     ws.freeze_panes = "A2"
-    ws.auto_filter.ref = f"A1:G{last}"
+    ws.auto_filter.ref = f"A1:H{last}"
 
     wb.save(out)
     print(f"\nKỳ: {ky_txt}")
