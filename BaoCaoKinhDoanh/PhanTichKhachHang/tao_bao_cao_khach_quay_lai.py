@@ -197,6 +197,7 @@ class SoBill:
     mst: str
     tien: float = 0.0
     la_thanh_vien: bool = False
+    dien_giai: str = ""
 
     @property
     def chi_nhanh(self) -> str:
@@ -238,6 +239,7 @@ def doc_sobh(path: str) -> dict[str, SoBill]:
     c_ct, c_ngay = col["Số chứng từ"], col["Ngày chứng từ"]
     c_ten, c_mst = col["Tên khách hàng"], col["Mã số thuế"]
     c_tien = col.get("Tổng thanh toán")
+    c_dg = col.get("Diễn giải chung")
     out: dict[str, SoBill] = {}
     for r in ws.iter_rows(min_row=hdr + 1, values_only=True):
         v = r[c_ct]
@@ -248,7 +250,8 @@ def doc_sobh(path: str) -> dict[str, SoBill]:
         if b is None:
             ngay = parse_dt(r[c_ngay])
             b = out[so] = SoBill(so, ngay.date() if ngay else None, str(r[c_ten] or "").strip(),
-                                 str(r[c_mst] or "").strip())
+                                 str(r[c_mst] or "").strip(),
+                                 dien_giai=str(r[c_dg] or "").strip() if c_dg is not None else "")
         if c_tien is not None:
             b.tien += float(r[c_tien] or 0)
     wb.close()
@@ -356,11 +359,13 @@ def main() -> None:
 
     sobh: dict[str, set[str]] = defaultdict(set)   # {chi nhánh: số chứng từ}
     sbills: dict[str, SoBill] = {}
+    bill_hv: dict[str, tuple[Member, Bill]] = {}
     p_sobh = os.path.join(folder, FILE_SOBH)
     if os.path.exists(p_sobh):
         print(f"Đọc {FILE_SOBH} (file lớn, chờ chút) ...")
         sbills = doc_sobh(p_sobh)
         member_bill_set = {b.so_bill for m in members for b in m.bills}
+        bill_hv = {b.so_bill: (m, b) for m in members for b in m.bills}   # số bill → (hội viên, bill POS)
         for b in sbills.values():
             sobh[b.chi_nhanh].add(b.so_ct)
             b.la_thanh_vien = b.so_ct in member_bill_set
@@ -512,6 +517,90 @@ def main() -> None:
             ws.cell(r + 1, j).alignment = Alignment(wrap_text=True, horizontal="center")
         ws.row_dimensions[r + 1].height = 45
 
+    # ---------------- 1c. Hội viên vs không hội viên (ghép số bill Sổ BH ↔ lịch sử thành viên) ----------------
+    if sbills:
+        ws = wb.create_sheet("Hội viên vs Không")
+        title(ws, "Đối chiếu số bill: Sổ bán hàng ↔ Lịch sử giao dịch thành viên",
+              "Bill trong Sổ BH có số bill xuất hiện trong MemberTransationHistory → bill HỘI VIÊN")
+        hv = [b for b in sbills.values() if b.la_thanh_vien]
+        khv = [b for b in sbills.values() if not b.la_thanh_vien]
+        tong_tien_ht = sum(b.tien for b in sbills.values())
+
+        def dong(lab, bs):
+            t = sum(b.tien for b in bs)
+            return [lab, len(bs), ty_le(len(bs), len(sbills)), t, ty_le(t, tong_tien_ht), ty_le(t, len(bs))]
+
+        rows = [dong("Bill HỘI VIÊN", hv),
+                dong("  – hội viên + lấy HĐ (có MST)", [b for b in hv if b.mst]),
+                dong("  – hội viên không lấy HĐ", [b for b in hv if not b.mst]),
+                dong("Bill KHÔNG phải hội viên", khv),
+                dong("  – công ty / cá nhân lấy HĐ (có MST hoặc tên)", [b for b in khv if not b.an_danh]),
+                dong("  – khách lẻ ẩn danh", [b for b in khv if b.an_danh]),
+                dong("TỔNG", list(sbills.values()))]
+        last = ws_table(ws, 4, ["Nhóm bill", "Số bill", "% bill", "Doanh thu (tổng thanh toán)", "% doanh thu",
+                                "Giá trị bill TB"], rows, [None, NUM, PCT, NUM, PCT, NUM], [46, 10, 9, 22, 11, 14])
+        for rr in (5, 8, last):
+            for j in range(1, 7):
+                ws.cell(rr, j).font = BOLD
+        r = last + 2
+        # kiểm tra ghép
+        khong_thay = sorted(set(bill_hv) - set(sbills))
+        lech = [(so, bill_hv[so][0], bill_hv[so][1].tien, sbills[so].tien) for so in bill_hv
+                if so in sbills and abs(bill_hv[so][1].tien - sbills[so].tien) > 1000]
+        ws.cell(r, 1, "Kiểm tra ghép số bill").font = BOLD
+        chk = [["Bill trong lịch sử thành viên", len(bill_hv)],
+               ["  ghép được với Sổ BH", len(bill_hv) - len(khong_thay)],
+               ["  KHÔNG tìm thấy trong Sổ BH", len(khong_thay)],
+               ["  ghép được nhưng lệch tiền > 1.000đ", len(lech)]]
+        r = ws_table(ws, r + 1, ["Chỉ tiêu", "Số bill"], chk, [None, NUM]) + 2
+        if khong_thay:
+            ws.cell(r, 1, "Bill hội viên không có trong Sổ BH (có thể bill huỷ / khác kỳ / chưa hạch toán)").font = BOLD
+            def gop_vao(so: str) -> str | None:
+                """Tìm bill trong Sổ BH đã gộp bill này: diễn giải có nhắc số bill, hoặc
+                bill hội viên cùng chi nhánh bị lệch đúng bằng số tiền bill này."""
+                for b in sbills.values():
+                    if so in b.dien_giai:
+                        return f"{b.so_ct} (diễn giải: gộp bill)"
+                tien = bill_hv[so][1].tien
+                for so2, _, a, bb in lech:
+                    if so2[:2] == so[:2] and abs((bb - a) - tien) <= 1000:
+                        return f"{so2} (lệch đúng số tiền)"
+                return None
+
+            r = ws_table(ws, r + 1, ["Số bill", "Mã thẻ", "Tên hội viên", "Ngày giờ", "Tiền (POS)",
+                                     "Có thể đã gộp vào bill"],
+                         [[so, bill_hv[so][0].ma, bill_hv[so][0].ten, bill_hv[so][1].ngay, bill_hv[so][1].tien,
+                           gop_vao(so)] for so in khong_thay],
+                         [None, None, None, "dd/mm/yyyy hh:mm", NUM, None]) + 2
+        if lech:
+            ws.cell(r, 1, "Bill lệch tiền giữa POS thành viên và Sổ BH (top 50 theo mức lệch)").font = BOLD
+            lech.sort(key=lambda x: -abs(x[2] - x[3]))
+            r = ws_table(ws, r + 1, ["Số bill", "Mã thẻ", "Tên hội viên", "Tiền POS", "Tiền Sổ BH", "Chênh lệch"],
+                         [[so, m.ma, m.ten, a, b, a - b] for so, m, a, b in lech[:50]],
+                         [None, None, None, NUM, NUM, NUM]) + 2
+        # theo chi nhánh
+        ws.cell(r, 1, "Theo chi nhánh").font = BOLD
+        rows = []
+        for cn in sorted(sobh):
+            bs = [b for b in sbills.values() if b.chi_nhanh == cn]
+            h = [b for b in bs if b.la_thanh_vien]
+            t, th = sum(b.tien for b in bs), sum(b.tien for b in h)
+            rows.append([cn, len(bs), len(h), ty_le(len(h), len(bs)), t, th, ty_le(th, t),
+                         ty_le(th, len(h)), ty_le(t - th, len(bs) - len(h))])
+        r = ws_table(ws, r + 1, ["Chi nhánh", "Tổng bill", "Bill hội viên", "% bill HV", "Doanh thu",
+                                 "DT hội viên", "% DT HV", "Bill TB hội viên", "Bill TB không HV"], rows,
+                     [None, NUM, NUM, PCT, NUM, NUM, PCT, NUM, NUM]) + 2
+        # theo tháng
+        ws.cell(r, 1, "Theo tháng").font = BOLD
+        rows = []
+        for t in sorted({thang(b.ngay) for b in sbills.values() if b.ngay}):
+            bs = [b for b in sbills.values() if b.ngay and thang(b.ngay) == t]
+            h = [b for b in bs if b.la_thanh_vien]
+            tt, th = sum(b.tien for b in bs), sum(b.tien for b in h)
+            rows.append([nhan_thang(t), len(bs), len(h), ty_le(len(h), len(bs)), tt, th, ty_le(th, tt)])
+        ws_table(ws, r + 1, ["Tháng", "Tổng bill", "Bill hội viên", "% bill HV", "Doanh thu", "DT hội viên",
+                             "% DT HV"], rows, [None, NUM, NUM, PCT, NUM, NUM, PCT])
+
     # ---------------- 2. Cohort theo tháng ----------------
     ws = wb.create_sheet("Cohort tháng")
     title(ws, "Cohort: khách của tháng N quay lại ở các tháng sau",
@@ -646,6 +735,24 @@ def main() -> None:
                         [16, 50, 30, 10, 8, 16, 14, 12, 12, 12, 22, 9])
         ws.freeze_panes = "C4"
         ws.auto_filter.ref = f"A3:L{last}"
+
+    # ---------------- 7c. Đối chiếu từng bill Sổ BH ----------------
+    if sbills:
+        ws = wb.create_sheet("Đối chiếu bill")
+        rows = []
+        for b in sorted(sbills.values(), key=lambda b: (b.ngay or date.min, b.so_ct)):
+            m, pb = bill_hv.get(b.so_ct, (None, None))
+            rows.append([b.so_ct, b.ngay, b.chi_nhanh, b.ten_kh, b.mst or None, b.tien, b.phan_khuc,
+                         "Có" if m else "Không", m.ma if m else None, m.ten if m else None,
+                         m.hang if m else None, pb.tien if pb else None,
+                         (pb.tien - b.tien) if pb else None])
+        last = ws_table(ws, 1, ["Số bill", "Ngày", "Chi nhánh", "Tên khách (Sổ BH)", "MST", "Tổng thanh toán",
+                                "Phân khúc", "Hội viên?", "Mã thẻ / SĐT", "Tên hội viên", "Hạng thẻ",
+                                "Tiền theo POS thành viên", "Chênh lệch"], rows,
+                        [None, "dd/mm/yyyy", None, None, None, NUM, None, None, None, None, None, NUM, NUM],
+                        [11, 11, 9, 40, 15, 15, 34, 9, 13, 20, 10, 14, 12])
+        ws.freeze_panes = "B2"
+        ws.auto_filter.ref = f"A1:M{last}"
 
     # ---------------- 8. Chi tiết bill ----------------
     ws = wb.create_sheet("Chi tiết bill")
