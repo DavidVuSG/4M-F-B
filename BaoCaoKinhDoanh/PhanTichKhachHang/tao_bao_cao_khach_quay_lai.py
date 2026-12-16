@@ -14,7 +14,12 @@ Phân khúc khách (mỗi bill trong Sổ BH thuộc 1 nhóm):
 Nguồn dữ liệu (xuất từ phần mềm POS, cùng một kỳ):
   * MemberTransationHistory.xlsx  – lịch sử giao dịch thành viên (từng bill của từng thẻ)  [BẮT BUỘC]
   * MemberTransactionHistory.xlsx – danh sách thẻ (ngày phát hành) → tách khách cũ / mới   [tuỳ chọn]
-  * SoBH.xlsx                     – sổ chi tiết bán hàng → toàn hệ thống, khách công ty (MST) [tuỳ chọn]
+  * SoBH.xlsx                     – sổ chi tiết bán hàng → TR toàn hệ thống, khách công ty   [tuỳ chọn]
+  * GiftCardUse.xlsx              – lượt dùng voucher theo ngày → giải thích ngày đột biến   [tuỳ chọn]
+
+Sheet "So sánh tháng" (cần SoBH): TR (doanh thu 511) từng tháng, loại bill bán tháng trước xuất HĐ
+tháng này, ngày đột biến (lễ / khuyến mãi), phân rã chênh lệch (số ngày, ngày đột biến, chi nhánh mới,
+sức bán thật), theo chi nhánh / nhóm khách / thứ, khách công ty tháng trước không quay lại.
 
 Định nghĩa:
   * 1 "lượt đến" = 1 ngày có giao dịch (nhiều bill cùng ngày tính 1 lượt, tránh đếm trùng tách bill).
@@ -44,6 +49,7 @@ from openpyxl.utils import get_column_letter
 FILE_GD = "MemberTransationHistory.xlsx"
 FILE_THE = "MemberTransactionHistory.xlsx"
 FILE_SOBH = "SoBH.xlsx"
+FILE_VOUCHER = "GiftCardUse.xlsx"
 FILE_OUT = "BaoCao_KhachQuayLai.xlsx"
 
 # ---------- định dạng ----------
@@ -346,6 +352,281 @@ def title(ws, text: str, sub: str = "") -> None:
         ws["A2"].font = NOTE_FONT
 
 
+# ======================================================================
+# So sánh doanh thu theo tháng (toàn hệ thống – TR)
+# ======================================================================
+THU = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"]
+RE_CT_NGAY = re.compile(r"chứng từ ngày\s*(\d{1,2}/\d{1,2}/\d{4})", re.I)
+HE_SO_DOT_BIEN = 1.8   # ngày có DT > 1,8 lần trung vị cùng thứ trong tháng = ngày đột biến (lễ, sự kiện)
+
+
+def ngay_ban_thuc(b: SoBill) -> date | None:
+    """Bill có diễn giải 'Bán hàng chứng từ ngày dd/mm/yyyy' → ngày bán thực tế."""
+    m = RE_CT_NGAY.search(b.dien_giai or "")
+    if not m:
+        return None
+    d = parse_dt(m.group(1))
+    return d.date() if d else None
+
+
+def doc_voucher(path: str) -> dict[date, Counter]:
+    """{ngày: Counter(chương trình)} số lượt dùng voucher / thẻ giảm giá theo ngày (GiftCardUse.xlsx)."""
+    wb = openpyxl.load_workbook(path, read_only=True)
+    ws = wb.active
+    hdr, col = find_header(ws, "Ngày sử dụng")
+    out: dict[date, Counter] = defaultdict(Counter)
+    for r in ws.iter_rows(min_row=hdr + 1, values_only=True):
+        d = parse_dt(r[col["Ngày sử dụng"]])
+        if d and r[col["Số chứng từ"]]:
+            out[d.date()][str(r[col["Ghi chú thẻ"]] or "").strip()[:60]] += 1
+    wb.close()
+    return out
+
+
+def tr_bills(sbills: dict[str, SoBill]) -> tuple[list[SoBill], list[SoBill]]:
+    """(bill tính vào TR tháng hạch toán, bill bán tháng trước – xuất HĐ tháng này → loại khỏi TR)."""
+    trong, ngoai = [], []
+    for b in sbills.values():
+        if b.ngay is None:
+            continue
+        nb = ngay_ban_thuc(b)
+        (ngoai if nb and thang(nb) != thang(b.ngay) else trong).append(b)
+    return trong, ngoai
+
+
+def so_ngay(t: tuple[int, int], ngay_co_bill: set[date]) -> int:
+    ds = [d for d in ngay_co_bill if thang(d) == t]
+    return (max(ds) - min(ds)).days + 1 if ds else 0
+
+
+def ghi_so_sanh_thang(wb, sbills: dict[str, SoBill], khach_hd_list: list[Member], index: int,
+                      voucher: dict[date, Counter] | None = None) -> list[list]:
+    voucher = voucher or {}
+    bills, ngoai = tr_bills(sbills)
+    months = sorted({thang(b.ngay) for b in bills})
+    ngay_co_bill = {b.ngay for b in bills}
+    ws = wb.create_sheet("So sánh tháng", index)
+    title(ws, "DOANH THU TOÀN HỆ THỐNG (TR = doanh thu 511, trước chiết khấu, chưa VAT) – so sánh tháng",
+          "Gồm TẤT CẢ bill trong Sổ BH: khách lẻ, khách công ty, khách thành viên.")
+    r = 4
+    prev, last = (months[-2], months[-1]) if len(months) >= 2 else (None, months[-1])
+
+    def chg(a, b):
+        return ty_le(b - a, a) if a else None
+
+    # ---- 1. Tổng theo tháng ----
+    daily = defaultdict(float)
+    for b in bills:
+        daily[b.ngay] += b.tien
+    dot_bien: dict[date, float] = {}       # ngày đột biến → phần vượt trung vị
+    for t in months:
+        for wd in range(7):
+            ds = [d for d in daily if thang(d) == t and d.weekday() == wd]
+            if len(ds) < 3:
+                continue
+            med = statistics.median(daily[d] for d in ds)
+            for d in ds:
+                if med and daily[d] > HE_SO_DOT_BIEN * med:
+                    dot_bien[d] = med
+
+    tong_rows = []
+    for t in months:
+        bs = [b for b in bills if thang(b.ngay) == t]
+        dt_ = sum(b.tien for b in bs)
+        nd = so_ngay(t, ngay_co_bill)
+        db = [d for d in dot_bien if thang(d) == t]
+        dt_db = sum(daily[d] for d in db)
+        dt_ngoai = sum(b.tien for b in ngoai if thang(b.ngay) == t)
+        tong_rows.append([nhan_thang(t), dt_, dt_ngoai, len(bs), ty_le(dt_, len(bs)), nd, ty_le(dt_, nd),
+                          ", ".join(f"{d:%d/%m}" for d in sorted(db)) or None, dt_db,
+                          ty_le(dt_ - dt_db, nd - len(db))])
+    if prev:
+        a, b = tong_rows[-2], tong_rows[-1]
+        tong_rows.append([f"Chênh {nhan_thang(last)} vs {nhan_thang(prev)}", b[1] - a[1], None, b[3] - a[3],
+                          (b[4] or 0) - (a[4] or 0), None, (b[6] or 0) - (a[6] or 0), None, None,
+                          (b[9] or 0) - (a[9] or 0)])
+        tong_rows.append(["  % thay đổi", chg(a[1], b[1]), None, chg(a[3], b[3]), chg(a[4], b[4]), None,
+                          chg(a[6], b[6]), None, None, chg(a[9], b[9])])
+    ws.cell(r, 1, "1. Tổng doanh thu theo tháng").font = BOLD
+    hdr = ["Tháng", "TR (doanh thu 511)", "DT tháng trước xuất HĐ tháng này (đã loại)", "Số bill", "Bill TB",
+           "Số ngày", "DT / ngày", "Ngày đột biến (lễ, sự kiện)", "DT ngày đột biến", "DT / ngày thường"]
+    last_r = ws_table(ws, r + 1, hdr, tong_rows, [None, NUM, NUM, NUM, NUM, NUM, NUM, None, NUM, NUM],
+                      [34, 16, 18, 10, 12, 9, 14, 22, 15, 15])
+    if prev:
+        for j in range(1, 11):
+            ws.cell(last_r, j).number_format = PCT if j not in (1, 6, 8, 9, 3) else ws.cell(last_r, j).number_format
+            ws.cell(last_r, j).font = ws.cell(last_r - 1, j).font = BOLD
+    ws.row_dimensions[r + 1].height = 45
+    r = last_r + 1
+    if ngoai:
+        ws.cell(r, 1, "Bill bán tháng trước, xuất HĐ trong tháng (không tính vào TR tháng hạch toán): " +
+                ", ".join(f"{b.so_ct} ({b.tien:,.0f}đ, bán {ngay_ban_thuc(b):%d/%m/%Y})" for b in ngoai)).font = NOTE_FONT
+        r += 1
+    ws.cell(r, 1, f"Ngày đột biến = DT ngày > {HE_SO_DOT_BIEN} lần trung vị các ngày cùng thứ trong tháng.").font = NOTE_FONT
+    r += 2
+    if dot_bien:
+        vc_tb = statistics.median(sum(v.values()) for v in voucher.values()) if voucher else None
+        ws.cell(r, 1, "Chi tiết ngày đột biến").font = BOLD
+        rows = []
+        for d in sorted(dot_bien):
+            v = voucher.get(d, Counter())
+            rows.append([d, THU[d.weekday()], daily[d], dot_bien[d], ty_le(daily[d], dot_bien[d]),
+                         sum(v.values()) or None, ty_le(sum(v.values()), vc_tb) if v and vc_tb else None,
+                         "; ".join(f"{k} ({n})" for k, n in v.most_common(3)) or None])
+        r = ws_table(ws, r + 1, ["Ngày", "Thứ", "TR ngày", "Trung vị cùng thứ", "Gấp lần", "Lượt dùng voucher",
+                                 "Gấp lần ngày thường", "Chương trình dùng nhiều nhất"], rows,
+                     ["dd/mm/yyyy", None, NUM, NUM, "0.0", NUM, "0.0", None])
+        ws.cell(r + 1, 1, "Ngày đột biến thường là ngày lễ (20/10, 20/11...) hoặc ngày chạy khuyến mãi lớn "
+                          "(lượt dùng voucher tăng vọt).").font = NOTE_FONT
+        r += 2
+    r += 2
+
+    if not prev:
+        return []
+
+    # ---- 2. Phân rã chênh lệch ----
+    a_bs = [b for b in bills if thang(b.ngay) == prev]
+    b_bs = [b for b in bills if thang(b.ngay) == last]
+    A, B = sum(x.tien for x in a_bs), sum(x.tien for x in b_bs)
+    nda, ndb = so_ngay(prev, ngay_co_bill), so_ngay(last, ngay_co_bill)
+    cn_a: dict[str, date] = {}
+    for b in bills:
+        if b.chi_nhanh not in cn_a or b.ngay < cn_a[b.chi_nhanh]:
+            cn_a[b.chi_nhanh] = b.ngay
+    dau_prev = min(d for d in ngay_co_bill if thang(d) == prev)
+    cn_moi = sorted(cn for cn, d0 in cn_a.items() if (d0 - dau_prev).days > 3)
+    daily_cu = defaultdict(float)   # DT ngày của chi nhánh cũ (không tính chi nhánh mới)
+    for b in bills:
+        if b.chi_nhanh not in cn_moi:
+            daily_cu[b.ngay] += b.tien
+    db_a = sum(daily_cu[d] for d in dot_bien if thang(d) == prev)
+    db_b = sum(daily_cu[d] for d in dot_bien if thang(d) == last)
+    moi_a = sum(x.tien for x in a_bs if x.chi_nhanh in cn_moi)
+    moi_b = sum(x.tien for x in b_bs if x.chi_nhanh in cn_moi)
+    ndba = len([d for d in dot_bien if thang(d) == prev])
+    ndbb = len([d for d in dot_bien if thang(d) == last])
+    base_a = (A - db_a - moi_a) / max(nda - ndba, 1)
+    base_b = (B - db_b - moi_b) / max(ndb - ndbb, 1)
+    tac_dong = [
+        ["Chênh lệch số ngày thường trong tháng", ((ndb - ndbb) - (nda - ndba)) * base_a],
+        ["Ngày đột biến (lễ, sự kiện)", db_b - db_a],
+        [f"Chi nhánh mới mở ({', '.join(cn_moi) or 'không có'})", moi_b - moi_a],
+        ["Sức bán ngày thường của chi nhánh cũ", (base_b - base_a) * (ndb - ndbb)],
+    ]
+    tac_dong.append(["Sai số làm tròn / giao thoa", (B - A) - sum(x[1] for x in tac_dong)])
+    tac_dong.append(["TỔNG CHÊNH LỆCH", B - A])
+    ws.cell(r, 1, f"2. Vì sao TR {nhan_thang(last)} khác {nhan_thang(prev)}? (phân rã chênh lệch)").font = BOLD
+    last_r = ws_table(ws, r + 1, ["Yếu tố", "Tác động (đ)", "% so với TR tháng trước"],
+                      [[k, v, ty_le(v, A)] for k, v in tac_dong], [None, NUM, PCT])
+    for j in (1, 2, 3):
+        ws.cell(last_r, j).font = BOLD
+    r = last_r + 1
+    ws.cell(r, 1, f"→ Sức bán ngày thường của chi nhánh cũ (bỏ ngày đột biến, bỏ chi nhánh mới): "
+                  f"{base_a / 1e6:,.1f} → {base_b / 1e6:,.1f} triệu/ngày "
+                  f"({chg(base_a, base_b):+.1%}). Đây là mức tăng/giảm THỰC cần quan tâm.").font = BOLD
+    r += 3
+    tom_tat = [["Sức bán ngày thường chi nhánh cũ (%)", chg(base_a, base_b)]]
+
+    # ---- 3. Theo chi nhánh ----
+    def bang(key, labels, nhan, title_txt):
+        nonlocal r
+        ws.cell(r, 1, title_txt).font = BOLD
+        rows = []
+        for lab in labels:
+            xa = [x for x in a_bs if key(x) == lab]
+            xb = [x for x in b_bs if key(x) == lab]
+            ta, tb = sum(x.tien for x in xa), sum(x.tien for x in xb)
+            rows.append([lab + (" (mới mở)" if lab in cn_moi else ""), ta, tb, tb - ta, chg(ta, tb), len(xa), len(xb),
+                         chg(len(xa), len(xb)), ty_le(ta, len(xa)), ty_le(tb, len(xb)),
+                         chg(ty_le(ta, len(xa)), ty_le(tb, len(xb))) if xa and xb else None,
+                         ty_le(tb, B)])
+        rows.sort(key=lambda x: x[3])
+        rows.append(["TỔNG", A, B, B - A, chg(A, B), len(a_bs), len(b_bs), chg(len(a_bs), len(b_bs)),
+                     ty_le(A, len(a_bs)), ty_le(B, len(b_bs)), chg(ty_le(A, len(a_bs)), ty_le(B, len(b_bs))), 1.0])
+        lr = ws_table(ws, r + 1, [nhan, f"DT {nhan_thang(prev)}", f"DT {nhan_thang(last)}", "Chênh", "% DT",
+                                  f"Bill {nhan_thang(prev)}", f"Bill {nhan_thang(last)}", "% bill",
+                                  f"Bill TB {nhan_thang(prev)}", f"Bill TB {nhan_thang(last)}", "% bill TB",
+                                  f"Tỷ trọng {nhan_thang(last)}"], rows,
+                      [None, NUM, NUM, NUM, PCT, NUM, NUM, PCT, NUM, NUM, PCT, PCT])
+        for j in range(1, 13):
+            ws.cell(lr, j).font = BOLD
+        r = lr + 3
+        return rows
+
+    rows_cn = bang(lambda x: x.chi_nhanh, sorted({x.chi_nhanh for x in bills}), "Chi nhánh",
+                   "3. Theo chi nhánh (sắp theo mức chênh, giảm nhiều nhất lên đầu)")
+    rows_pk = bang(lambda x: x.phan_khuc, PHAN_KHUC, "Nhóm khách", "4. Theo nhóm khách")
+    bang(lambda x: "Bill hội viên (có quẹt thẻ)" if x.la_thanh_vien else "Bill không phải hội viên",
+         ["Bill hội viên (có quẹt thẻ)", "Bill không phải hội viên"], "Loại bill", "5. Hội viên vs không hội viên")
+
+    # ---- 6. Theo thứ trong tuần ----
+    ws.cell(r, 1, "6. DT trung bình theo thứ trong tuần").font = BOLD
+    rows = []
+    for wd in range(7):
+        row = [THU[wd]]
+        for t in (prev, last):
+            ds = [d for d in daily if thang(d) == t and d.weekday() == wd]
+            row += [len(ds), ty_le(sum(daily[d] for d in ds), len(ds))]
+        row.append(chg(row[2], row[4]))
+        rows.append(row)
+    r = ws_table(ws, r + 1, ["Thứ", f"Số ngày {nhan_thang(prev)}", f"DT TB/ngày {nhan_thang(prev)}",
+                             f"Số ngày {nhan_thang(last)}", f"DT TB/ngày {nhan_thang(last)}", "% thay đổi"],
+                 rows, [None, NUM, NUM, NUM, NUM, PCT]) + 3
+
+    # ---- 7. Khách công ty tháng trước không quay lại ----
+    cty = [k for k in khach_hd_list if k.hang == PK_CONG_TY]
+    mat = []
+    for k in cty:
+        ta = sum(x.tien for x in k.bills if thang(x.ngay.date()) == prev)
+        tb = sum(x.tien for x in k.bills if thang(x.ngay.date()) == last)
+        if ta and not tb:
+            mat.append([k.ma, k.ten, sum(1 for d in k.ngay_den if thang(d) == prev), ta, k.chi_nhanh_chinh,
+                        max(k.ngay_den)])
+    mat.sort(key=lambda x: -x[3])
+    co_a = sum(1 for k in cty if any(thang(d) == prev for d in k.ngay_den))
+    ws.cell(r, 1, f"7. Khách công ty có đến {nhan_thang(prev)} nhưng KHÔNG quay lại {nhan_thang(last)}: "
+                  f"{len(mat):,}/{co_a:,} công ty – DT {nhan_thang(prev)} của nhóm này "
+                  f"{sum(x[3] for x in mat):,.0f}đ (top 100)").font = BOLD
+    ws_table(ws, r + 1, ["MST", "Tên công ty", f"Số lượt {nhan_thang(prev)}", f"DT {nhan_thang(prev)}",
+                         "Chi nhánh", "Lần đến cuối"], mat[:100], [None, None, NUM, NUM, None, "dd/mm/yyyy"])
+    ws.column_dimensions["B"].width = 16
+
+    # ---- sheet DT theo ngày ----
+    ws2 = wb.create_sheet("DT theo ngày", index + 1)
+    cns = sorted({b.chi_nhanh for b in bills})
+    per = defaultdict(float)
+    nb = Counter()
+    for b in bills:
+        per[(b.ngay, b.chi_nhanh)] += b.tien
+        nb[b.ngay] += 1
+    rows = []
+    for d in sorted(daily):
+        rows.append([d, THU[d.weekday()], nb[d], daily[d], "Đột biến" if d in dot_bien else None,
+                     ty_le(daily[d], dot_bien[d]) if d in dot_bien else None,
+                     sum(voucher.get(d, Counter()).values()) or None] + [per[(d, cn)] or None for cn in cns])
+    lr = ws_table(ws2, 1, ["Ngày", "Thứ", "Số bill", "TR", "Ghi chú", "Gấp trung vị cùng thứ",
+                           "Lượt dùng voucher"] + cns, rows,
+                  ["dd/mm/yyyy", None, NUM, NUM, None, "0.0", NUM] + [NUM] * len(cns),
+                  [11, 6, 8, 15, 10, 10, 10] + [13] * len(cns))
+    for i, row in enumerate(rows, 2):
+        if row[4]:
+            for j in range(1, 8):
+                ws2.cell(i, j).fill = GOOD_FILL
+    ws2.freeze_panes = "B2"
+    ws2.auto_filter.ref = f"A1:{get_column_letter(7 + len(cns))}{lr}"
+    ch = BarChart()
+    ch.title, ch.height, ch.width = "TR theo ngày", 8, 30
+    ch.add_data(Reference(ws2, min_col=4, min_row=1, max_row=lr), titles_from_data=True)
+    ch.set_categories(Reference(ws2, min_col=1, min_row=2, max_row=lr))
+    ch.legend = None
+    ws2.add_chart(ch, f"{get_column_letter(9 + len(cns))}2")
+
+    return [[f"TR {r_[0]}", r_[1], NUM] for r_ in tong_rows[:len(months)]] + [
+        [f"TR {nhan_thang(last)} vs {nhan_thang(prev)}", chg(A, B), PCT],
+        ["Sức bán ngày thường chi nhánh cũ (bỏ lễ, CN mới)", chg(base_a, base_b), PCT],
+    ]
+
+
 def main() -> None:
     here = os.path.dirname(os.path.abspath(__file__))
     folder = sys.argv[1] if len(sys.argv) > 1 else here
@@ -396,6 +677,12 @@ def main() -> None:
             k = khach_hd[kid] = Member(b.mst or "(không MST)", b.ten_kh, b.phan_khuc)
         k.bills.append(Bill(b.so_ct, datetime.combine(b.ngay, datetime.min.time()), 0, b.tien))
     khach_hd_list = list(khach_hd.values())
+
+    voucher: dict[date, Counter] = {}
+    p_vc = os.path.join(folder, FILE_VOUCHER)
+    if os.path.exists(p_vc):
+        print(f"Đọc {FILE_VOUCHER} ...")
+        voucher = doc_voucher(p_vc)
 
     all_days = [d for m in members for d in m.ngay_den]
     dau_ky, cuoi_ky = min(all_days), max(all_days)
@@ -458,6 +745,9 @@ def main() -> None:
             g = nhom([k for k in khach_hd_list if k.hang == pk])
             kpi += [[f"Số khách {lab} (theo MST)", g["so_khach"], NUM],
                     [f"TỶ LỆ QUAY LẠI – {lab.upper()}", g["ty_le"], PCT]]
+    if sbills:
+        kpi = [["— DOANH THU TOÀN HỆ THỐNG (TR, Sổ BH) —", None, None]] + \
+            ghi_so_sanh_thang(wb, sbills, khach_hd_list, 1, voucher) + kpi
     ws_table(ws, 4, ["Chỉ số", "Giá trị"], [[k, v] for k, v, _ in kpi], widths=[48, 20])
     for i, (k, _, f) in enumerate(kpi, 5):
         if f:
