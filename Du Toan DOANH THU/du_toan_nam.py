@@ -320,41 +320,43 @@ def du_toan_thu_nam(R):
     chuoi = tm.loc[co].sum() / pt.loc[th, co].sum().sum()
 
     def thu_thang(pt_pos, t, t_truoc, pt_truoc):
-        """pt_pos: Series 131 theo POS tháng t -> dict kênh: tiền thu trong tháng t."""
-        out = {k: 0.0 for k in KENH}
-        for p, v in pt_pos.items():
+        """pt_pos: Series 131 theo POS tháng t -> DataFrame POS × kênh: tiền thu trong tháng t."""
+        ra, vao = ty_le_ra_thang_sau(t, w), ty_le_ra_thang_sau(t_truoc, w)
+        out = {}
+        for p in pt_pos.index.union(pt_truoc.index):
+            v, vt = pt_pos.get(p, 0.0), pt_truoc.get(p, 0.0)
             r = ty_le.loc[p] if p in ty_le.index else chuoi
-            for k in KENH:
-                out[k] += v * r[k]
-        out["ACB"] *= 1 - ty_le_ra_thang_sau(t, w)
-        for p, v in pt_truoc.items():      # CK cuối tuần cuối tháng trước về tháng này
-            r = ty_le.loc[p] if p in ty_le.index else chuoi
-            out["ACB"] += v * r["ACB"] * ty_le_ra_thang_sau(t_truoc, w)
-        return out
+            out[p] = {k: v * r[k] for k in KENH}
+            out[p]["ACB"] = v * r["ACB"] * (1 - ra) + vt * r["ACB"] * vao   # CK cuối tuần cuối tháng trước về tháng này
+        return pd.DataFrame.from_dict(out, orient="index", columns=KENH).fillna(0)
 
     # kiểm tra: các tháng đủ sổ thu
     kt = []
     for t in du_so:
         if t - 1 not in pt.index:
             continue
-        mh = sum(thu_thang(pt.loc[t], t, t - 1, pt.loc[t - 1]).values())
+        mh = thu_thang(pt.loc[t], t, t - 1, pt.loc[t - 1]).to_numpy().sum()
         thuc = thu[thu["t"] == t]["Tien"].sum()
         kt.append({"Tháng": str(t), "Mô hình": mh, "Thực tế": thuc, "Lệch": mh / thuc - 1, "Dùng tính tỷ lệ": "x" if t in th else ""})
 
     fc = R["fc"]
     fc_key = fc["POS"].where(fc["POS"] != "MỚI", "MỚI:" + fc["Ten"])
     g = fc.assign(key=fc_key).groupby(["t", "key"])["PT131"].sum()
-    rows = []
+    rows, pos_rows = [], []
     t_truoc = R["months"][0] - 1
     pt_truoc = pt.loc[t_truoc] if t_truoc in pt.index else pd.Series(dtype=float)
     for t in R["months"]:
         cur = g.loc[t]
         x = thu_thang(cur, t, t_truoc, pt_truoc)
-        rows.append({"t": t, **x})
+        rows.append({"t": t, **x.sum()})
+        pos_rows.append(x.assign(t=t, PT131=cur.reindex(x.index).fillna(0)))
         t_truoc, pt_truoc = t, cur
     kq = pd.DataFrame(rows).set_index("t")
     kq["Tong"] = kq[KENH].sum(axis=1)
-    return dict(kq=kq, ty_le=ty_le, chuoi=chuoi, th=th, kt=pd.DataFrame(kt), L=L)
+    pos = pd.concat(pos_rows).rename_axis("key").reset_index()
+    pos["Tong"] = pos[KENH].sum(axis=1)
+    assert abs(pos["Tong"].sum() - kq["Tong"].sum()) < 1, "POS_TK131 lệch tổng tiền thu"
+    return dict(kq=kq, pos=pos, ty_le=ty_le, chuoi=chuoi, th=th, kt=pd.DataFrame(kt), L=L)
 
 
 def backtest(ds, s, dw, k=6):
@@ -515,6 +517,27 @@ def xuat(R):
         [tr["DS"].sum(), tr["TR"].sum(), tr["PT131"].sum(), truoc.sum().sum(), tr["DS"].sum() / truoc.sum().sum() - 1],
         fmt=[None, None, None, PCT] + [NUM] * 16 + [PCT], fill=TOT, bold=True)
     ws.freeze_panes = "E5"
+
+    # 3b. Tiền thu 131 theo POS × tháng
+    if T is not None:
+        ws = wb.create_sheet("POS_TK131")
+        title(ws, f"TK 131 THEO CỬA HÀNG × THÁNG NĂM {nam}: PHÁT SINH VÀ TIỀN THU (cơ sở)", sub)
+        pos = T["pos"]
+        dong = [("PT131", "131 phát sinh"), ("TM", "Thu tiền mặt"), ("ACB", "Thu CK ACB"), ("SMP", "Thu SMP"),
+                ("Tong", "TỔNG THU"), ("CL", "131 còn lại (PS - thu)")]
+        pos = pos.assign(CL=pos["PT131"] - pos["Tong"])
+        header(ws, 4, ["Mã", "Nhà hàng", "Chỉ tiêu"] + [f"T{t.month:02d}" for t in R["months"]] + ["Năm"],
+               [10, 20, 22] + [14] * 12 + [16])
+        r = 5
+        for key in list(dict.fromkeys(pos["key"])) + ["TỔNG"]:
+            x = pos if key == "TỔNG" else pos[pos["key"] == key]
+            m = x.groupby("t")[[c for c, _ in dong]].sum().reindex(R["months"]).fillna(0)
+            nm = "" if key == "TỔNG" else R["ten"].get(key, key.replace("MỚI:", ""))
+            for c, ten in dong:
+                put(ws, r, [key, nm, ten] + [float(v) for v in m[c]] + [float(m[c].sum())], fmt=NUM,
+                    fill=TOT if c == "Tong" or key == "TỔNG" else None, bold=c == "Tong")
+                r += 1
+        ws.freeze_panes = "D5"
 
     # 4. Phân tích
     ws = wb.create_sheet("Phan tich")
