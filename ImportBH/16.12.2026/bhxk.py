@@ -24,7 +24,7 @@ try:
 except ImportError:
     print('Thiếu thư viện openpyxl. Chạy: pip install openpyxl'); sys.exit(1)
 
-PHIEN_BAN = '1.8 (11/12/2026)'
+PHIEN_BAN = '1.9 (17/12/2026)'
 FILE_SO = 'SoPXK_da_dung.json'
 FILE_DM = 'DanhMuc_BHXK.xlsx'
 FILE_KQ = 'KetQua_BHXK.xlsx'
@@ -173,6 +173,8 @@ class DanhMuc:
         self.tk_no = s(g('TK Tiền/Chi phí/Nợ', '131'))
         self.hinh_thuc = s(g('Hình thức bán hàng', 'Bán hàng hóa trong nước'))
         self.pttt = s(g('Phương thức thanh toán', 'Chưa thu tiền'))
+        # 1.9: bill bán ăn sáng nhận theo cột Kênh bán của KAS
+        self.kenh_an_sang = [' '.join(k(x).split()) for x in s(g('Kênh bán ăn sáng', 'KHU ĂN SÁNG')).split(';') if x.strip()]
         self.loai_xk = s(g('Loại xuất kho', 'Xuất kho bán hàng'))
         self.lech_toi_da = so(g('Lệch HĐ tối đa tự chỉnh (đ)', 100))
         self.dai_ten = int(so(g('Độ dài tối đa tên khách hàng', 128)))
@@ -409,11 +411,12 @@ class Ky:
         phu = defaultdict(list)
         for x, b in self.gop.items(): phu[b].append(x)
         ds = set()
+        an_sang = self.bill_an_sang()
         for b, xs in phu.items():
             h = self.hd[b]
             self.bao('Bổ sung Diễn giải (bill gộp)', b, '', '',
                      f"HĐ {h['kh']}-{h['so']} xuất chung cho {b} và {', '.join(xs)}. "
-                     f"Gợi ý: Bán hàng theo bill: {', '.join([b] + xs)}", 2)
+                     f"Gợi ý: Bán hàng{' ăn sáng' if b in an_sang else ''} theo bill: {', '.join([b] + xs)}", 2)
             ds.add(b)
         for b, h in self.hd.items():
             tt = h.get('ttdc', '')
@@ -432,6 +435,12 @@ class Ky:
                          f"HĐ {h['kh']}-{h['so']}: {tt}", 2)
             ds.add(b)
         self.n_dien_giai = len(ds)
+        self.can_dien_giai = ds
+
+    def bill_an_sang(self):
+        """Bill (sau gộp HĐ) có dòng Kênh bán = kênh ăn sáng (CaiDat 'Kênh bán ăn sáng', mặc định KHU ĂN SÁNG)."""
+        ds = set(self.dm.kenh_an_sang)
+        return {ln['bill'] for ln in self.lines if ' '.join(k(ln.get('kenh')).split()) in ds}
 
     # ---------- 4. Gán mã / THCP (theo macro TaoCotTHCP + ưu tiên mã Master) ----------
     def cau_truc_cha(self, kb):
@@ -1028,6 +1037,8 @@ def ghi_sheet_import(wb, ten, hdr, rows, txt, sub_cols, extra_r1=None, pct_col=N
 def tao_import(ky, path):
     dm = ky.dm
     bh, xk = [], []
+    an_sang = ky.bill_an_sang()                       # 1.9: bill ăn sáng
+    tu_go = getattr(ky, 'can_dien_giai', set())       # bill gộp / HĐ thay thế: kế toán tự gõ Diễn giải
     for ln in ky.lines:
         info = ky.kh[ln['bill']]; pos = info['pos']; h = info['hd'] or {}
         nd = dmy(ln['ngay'])
@@ -1040,6 +1051,8 @@ def tao_import(ky, path):
                         BA=dm.hinh_thuc, BB=dm.pttt, BC='Có', BD='Có', BE='Đã lập',
                         BF=h.get('mau'), BG=h.get('kh'), BH=h.get('so'), BI=dmy(h.get('ngay')),
                         BJ=ln['kho'], BK=ln['tkgv'], BL=ln['tkkho'])
+            if ln['bill'] in an_sang and ln['bill'] not in tu_go:
+                vals['BQ'] = f"Bán hàng ăn sáng theo bill {ln['bill']}"
             for L, v in vals.items(): r[ci(L)] = v
             bh.append(r)
         else:
@@ -1049,6 +1062,8 @@ def tao_import(ky, path):
                         O=ln['tien'], U=pos['Đơn vị'], V=ln['kho'], W=ln['tkgv'], X=ln['tkkho'],
                         Y=ky.pxk[ln['bill']] + dm.duoi_xk, Z=f"Xuất kho bán {ln['type']} của chứng từ  {ln['bill']}",
                         AA=ln['thcp'], AB=ln['mtk'])
+            if ln['bill'] in an_sang:
+                vals['Z'] = f"Xuất kho bán Ăn sáng {ln['type']} của chứng từ  {ln['bill']}"
             for L, v in vals.items(): r[ci(L)] = v
             xk.append(r)
     wb = openpyxl.Workbook(write_only=True)
@@ -1201,6 +1216,8 @@ def chay(thu_muc, pxk=None):
     if ky.gop: print(f'  Gộp bill: {len(ky.gop)} bill xuất chung HĐ với bill khác')
     ky.nhac_dien_giai()
     if ky.n_dien_giai: print(f'  Cần bổ sung Diễn giải: {ky.n_dien_giai} bill (xem sheet CanXuLy)')
+    n_as = len(ky.bill_an_sang())
+    if n_as: print(f'  Bill ăn sáng (Kênh bán {" / ".join(ky.dm.kenh_an_sang).upper()}): {n_as} bill')
     ky.gan_ma()
     ky.gan_hd()
     ky.khop_hd()
