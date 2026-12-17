@@ -15,6 +15,9 @@ Phương pháp (backtest T6-T11/2026 lệch +2..+10%):
      + cửa hàng mới (tháng khai trương 50%, sau đó 100%).
   5) 521 = 511 × % giảm trừ 12 tháng gần nhất của POS (hoặc % nhập tay);  TR = 511 - 521;
      131 = TR × (1 + VAT).
+  6) Tiền thu (nếu có So_tien_gui_ngan_hang*.xlsx / So_ke_toan_chi_tiet_quy_tien_mat*.xlsx):
+     131 tháng × tỷ lệ thu từng kênh (TM / CK ACB / SMP) 6 tháng gần nhất từng POS;
+     CK ACB của T7/CN cuối tháng chuyển sang tháng sau.
 
 Chạy: python du_toan_nam.py   ->  BaoCao_DuToan_Nam.xlsx ; tham số: ThamSo_DuToan_Nam.xlsx (tự tạo mẫu)
 """
@@ -27,8 +30,8 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.chart import BarChart, LineChart, Reference
 from openpyxl.styles import Font, PatternFill
 
-from du_toan_doanh_thu import (B, BLUE, FCST, LIGHT, NUM, PCT, THU, TOT, WHITE_B, _pct, doc_tat_ca, header,
-                               put, title)
+from du_toan_doanh_thu import (B, BLUE, FCST, KENH, LIGHT, NUM, PCT, THU, TOT, WHITE_B, _pct, doc_tat_ca,
+                               doc_thu_tien, header, ngay_ve, put, title)
 
 HERE = Path(__file__).resolve().parent
 SRC_511 = HERE.parent / "BaoCaoKinhDoanh" / "BaoCao_TongThe_511.xlsx"
@@ -291,6 +294,69 @@ def du_toan_nam():
                 L=L, thang_goc=thang_goc, ts=ts, fc=fc, nam=nam, months=months)
 
 
+def ty_le_ra_thang_sau(t, w):
+    """Phần doanh thu CK ACB của tháng t về tiền sang tháng sau (T7/CN cuối tháng), theo hệ số thứ."""
+    days = pd.date_range(t.start_time, t.end_time.normalize())
+    end = days[-1]
+    ra = sum(w[d.dayofweek] * sum(f for D, f in ngay_ve(d, "ACB") if D > end) for d in days)
+    return float(ra / w[days.dayofweek].sum())
+
+
+def du_toan_thu_nam(R):
+    """Tiền thu 131 theo tháng, kênh. None nếu chưa có sổ tiền gửi / sổ quỹ."""
+    thu = doc_thu_tien(HERE)
+    if thu is None or not len(thu):
+        return None
+    ds, ck, w = R["ds"], R["ck"], R["w"]
+    VAT_LS = 0.08   # shortcut: 131 lịch sử ước tính = (511 - 521) × 1,08 (năm 2026 áp 8%); đổi nếu năm trước khác
+    L, f0 = thu["Ngày"].max(), thu["Ngày"].min()
+    du_so = [t for t in ds.index if R["nguon"][t] == "Thực tế" and t.start_time >= f0 and t.end_time.normalize() <= L]
+    th = du_so[-6:]
+    pt = ((ds - ck) * (1 + VAT_LS)).fillna(0)
+    thu["t"] = thu["Ngày"].dt.to_period("M")
+    tm = thu[thu["t"].isin(th)].groupby(["POS", "kenh"])["Tien"].sum().unstack().reindex(columns=KENH).fillna(0)
+    co = [p for p in tm.index if p in pt.columns and pt.loc[th, p].sum() > 0]
+    ty_le = tm.loc[co].div(pt.loc[th, co].sum(), axis=0)
+    chuoi = tm.loc[co].sum() / pt.loc[th, co].sum().sum()
+
+    def thu_thang(pt_pos, t, t_truoc, pt_truoc):
+        """pt_pos: Series 131 theo POS tháng t -> dict kênh: tiền thu trong tháng t."""
+        out = {k: 0.0 for k in KENH}
+        for p, v in pt_pos.items():
+            r = ty_le.loc[p] if p in ty_le.index else chuoi
+            for k in KENH:
+                out[k] += v * r[k]
+        out["ACB"] *= 1 - ty_le_ra_thang_sau(t, w)
+        for p, v in pt_truoc.items():      # CK cuối tuần cuối tháng trước về tháng này
+            r = ty_le.loc[p] if p in ty_le.index else chuoi
+            out["ACB"] += v * r["ACB"] * ty_le_ra_thang_sau(t_truoc, w)
+        return out
+
+    # kiểm tra: các tháng đủ sổ thu
+    kt = []
+    for t in du_so:
+        if t - 1 not in pt.index:
+            continue
+        mh = sum(thu_thang(pt.loc[t], t, t - 1, pt.loc[t - 1]).values())
+        thuc = thu[thu["t"] == t]["Tien"].sum()
+        kt.append({"Tháng": str(t), "Mô hình": mh, "Thực tế": thuc, "Lệch": mh / thuc - 1, "Dùng tính tỷ lệ": "x" if t in th else ""})
+
+    fc = R["fc"]
+    fc_key = fc["POS"].where(fc["POS"] != "MỚI", "MỚI:" + fc["Ten"])
+    g = fc.assign(key=fc_key).groupby(["t", "key"])["PT131"].sum()
+    rows = []
+    t_truoc = R["months"][0] - 1
+    pt_truoc = pt.loc[t_truoc] if t_truoc in pt.index else pd.Series(dtype=float)
+    for t in R["months"]:
+        cur = g.loc[t]
+        x = thu_thang(cur, t, t_truoc, pt_truoc)
+        rows.append({"t": t, **x})
+        t_truoc, pt_truoc = t, cur
+    kq = pd.DataFrame(rows).set_index("t")
+    kq["Tong"] = kq[KENH].sum(axis=1)
+    return dict(kq=kq, ty_le=ty_le, chuoi=chuoi, th=th, kt=pd.DataFrame(kt), L=L)
+
+
 def backtest(ds, s, dw, k=6):
     """Cắt tại tháng X, dự toán các tháng sau đến hết số thực tế bằng mức nền phẳng."""
     out = []
@@ -342,6 +408,20 @@ def xuat(R):
     ws.cell(r, 1, f"Năm {nam - 1}: số thực tế từ BaoCao_TongThe_511; tháng "
                   f"{', '.join(str(t) for t in truoc.index if R['nguon'][t] != 'Thực tế') or '-'} là số dự toán tháng. "
                   f"VAT/131 năm {nam - 1} ước tính 8% trên TR.").font = Font(italic=True, color="595959")
+    T = R.get("thu")
+    if T is not None:
+        r += 2
+        put(ws, r, [f"TIỀN THU 131 NĂM {nam}", "Cơ sở", "Kỳ vọng", "% / 131"], fill=LIGHT, bold=True)
+        pt_nam = base["PT131"]
+        for name, k in [("Tiền mặt (1111)", "TM"), ("CK ACB (1121)", "ACB"), ("SMP - thẻ (1121)", "SMP"), ("TỔNG THU", "Tong")]:
+            r += 1
+            v = float(T["kq"][k].sum())
+            put(ws, r, [name, v, v * m_kv, v / pt_nam], fmt=[None, NUM, NUM, PCT], fill=TOT if k == "Tong" else None,
+                bold=k == "Tong")
+        r += 1
+        ws.cell(r, 1, f"Tỷ lệ thu từng kênh / 131 lấy {T['th'][0]} - {T['th'][-1]} (sổ tiền gửi + sổ quỹ đến "
+                      f"{T['L']:%d/%m/%Y}); phần 131 còn lại thu qua Grab/Shopee, voucher, thẻ thành viên, công nợ. "
+                      "Chi tiết theo tháng: sheet Theo thang.").font = Font(italic=True, color="595959")
     if ts["ke_hoach"]:
         r += 2
         put(ws, r, ["Kế hoạch TR năm", ts["ke_hoach"]]); r += 1
@@ -384,7 +464,10 @@ def xuat(R):
     title(ws, f"THEO THÁNG NĂM {nam} (kịch bản cơ sở; cột cuối = kỳ vọng)", sub)
     cols = ["Tháng", "Số ngày", "T7+CN", "Ngày quy đổi", "Hệ số mùa vụ", "511", "521", "TR", "VAT", "131",
             f"511 cùng kỳ {nam - 1}", "Tăng 511", "131 kỳ vọng"]
-    header(ws, 4, cols, [10, 8, 8, 11, 11, 16, 14, 16, 14, 16, 16, 10, 16])
+    T = R.get("thu")
+    if T is not None:
+        cols += ["Thu tiền mặt", "Thu CK ACB", "Thu SMP", "TỔNG THU", "Tổng thu kỳ vọng"]
+    header(ws, 4, cols, [10, 8, 8, 11, 11, 16, 14, 16, 14, 16, 16, 10, 16] + [15, 15, 15, 16, 16])
     g = fc.groupby("t")[["DS", "CK", "TR", "VAT", "PT131"]].sum()
     r = 5
     for t in R["months"]:
@@ -394,19 +477,21 @@ def xuat(R):
         x = g.loc[t]
         put(ws, r, [str(t), len(days), int((days.dayofweek >= 5).sum()), R["dwn"][t], R["s"][t.month],
                     x["DS"], x["CK"], x["TR"], x["VAT"], x["PT131"], prev_v,
-                    (x["DS"] / prev_v - 1) if prev_v else None, x["PT131"] * m_kv],
-            fmt=[None, "0", "0", "0.00", "0.000"] + [NUM] * 6 + [PCT, NUM])
+                    (x["DS"] / prev_v - 1) if prev_v else None, x["PT131"] * m_kv] +
+            ([float(T["kq"].loc[t, k]) for k in KENH + ["Tong"]] + [float(T["kq"].loc[t, "Tong"]) * m_kv] if T is not None else []),
+            fmt=[None, "0", "0", "0.00", "0.000"] + [NUM] * 6 + [PCT] + [NUM] * 6)
         r += 1
     put(ws, r, ["NĂM", None, None, R["dwn"].sum(), None] + [g[c].sum() for c in ["DS", "CK", "TR", "VAT", "PT131"]] +
-        [truoc.sum().sum(), g["DS"].sum() / truoc.sum().sum() - 1 if len(truoc) else None, g["PT131"].sum() * m_kv],
-        fmt=[None, None, None, "0.00", None] + [NUM] * 6 + [PCT, NUM], fill=TOT, bold=True)
+        [truoc.sum().sum(), g["DS"].sum() / truoc.sum().sum() - 1 if len(truoc) else None, g["PT131"].sum() * m_kv] +
+        ([float(T["kq"][k].sum()) for k in KENH + ["Tong"]] + [float(T["kq"]["Tong"].sum()) * m_kv] if T is not None else []),
+        fmt=[None, None, None, "0.00", None] + [NUM] * 6 + [PCT] + [NUM] * 6, fill=TOT, bold=True)
     ch = BarChart()
     ch.title = f"511 theo tháng: {nam} dự toán vs {nam - 1}"
     ch.add_data(Reference(ws, min_col=6, min_row=4, max_row=16), titles_from_data=True)
     ch.add_data(Reference(ws, min_col=11, min_row=4, max_row=16), titles_from_data=True)
     ch.set_categories(Reference(ws, min_col=1, min_row=5, max_row=16))
     ch.height, ch.width = 9, 24
-    ws.add_chart(ch, "O4")
+    ws.add_chart(ch, "U4")
 
     # 3. Theo POS × tháng
     ws = wb.create_sheet("Theo POS")
@@ -487,6 +572,27 @@ def xuat(R):
     ws.column_dimensions["C"].width = 16
     ws.column_dimensions["D"].width = 16
 
+    if T is not None:
+        r += 3
+        ws.cell(r - 1, 1, "TIỀN THU: tỷ lệ thu / 131 theo POS (131 lịch sử ước tính = (511 - 521) × 1,08)").font = B
+        header(ws, r, ["POS", "Tiền mặt", "CK ACB", "SMP", "Tổng 3 kênh"])
+        for p, x in T["ty_le"].iterrows():
+            r += 1
+            put(ws, r, [p] + [float(x[k]) for k in KENH] + [float(x.sum())], fmt=[None, PCT, PCT, PCT, PCT])
+        r += 1
+        put(ws, r, ["Chuỗi (CH mới)"] + [float(T["chuoi"][k]) for k in KENH] + [float(T["chuoi"].sum())],
+            fmt=[None, PCT, PCT, PCT, PCT], bold=True)
+        if len(T["kt"]):
+            r += 3
+            ws.cell(r - 1, 1, "Kiểm tra: tiền thu từng tháng theo mô hình so sổ thực tế (x = tháng dùng tính tỷ lệ)").font = B
+            header(ws, r, ["Tháng", "Mô hình", "Thực tế", "Lệch", "Dùng tính tỷ lệ"])
+            for _, x in T["kt"].iterrows():
+                r += 1
+                put(ws, r, list(x.values), fmt=[None, NUM, NUM, PCT, None])
+            r += 1
+            put(ws, r, ["BQ |lệch|", None, None, T["kt"]["Lệch"].abs().mean()], fmt=[None, None, None, PCT],
+                fill=TOT, bold=True)
+
     wb.save(OUTPUT)
     return m_kv, bt
 
@@ -495,6 +601,7 @@ def main():
     if not SRC_511.exists():
         sys.exit(f"Không thấy {SRC_511}")
     R = du_toan_nam()
+    R["thu"] = du_toan_thu_nam(R)
     m_kv, bt = xuat(R)
     fc, nam = R["fc"], R["nam"]
     f = lambda v: f"{v:,.0f}".replace(",", ".")
@@ -505,6 +612,11 @@ def main():
     print(f"  511 {nam - 1}: {f(truoc)}  ->  tăng {fc['DS'].sum() / truoc - 1:+.1%} (cơ sở)")
     if len(bt):
         print(f"Backtest 6 tháng: lệch BQ {bt['Lệch'].abs().mean():.1%}")
+    if R["thu"] is not None:
+        T = R["thu"]
+        print(f"  Tiền thu 131: {f(T['kq']['Tong'].sum())} cơ sở / {f(T['kq']['Tong'].sum() * m_kv)} kỳ vọng "
+              f"({T['kq']['Tong'].sum() / fc['PT131'].sum():.1%} của 131); kiểm tra từng tháng lệch BQ "
+              f"{T['kt']['Lệch'].abs().mean():.1%}")
     print(f"Đã xuất: {OUTPUT}")
 
 

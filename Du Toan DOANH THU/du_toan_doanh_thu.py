@@ -380,6 +380,86 @@ def du_toan(dfall: pd.DataFrame, ts=None):
     return fc, ngay_cuoi, nam, thang, so_ngay, poss, rates, info
 
 
+# ------------------------------------------------------------- tiền thu 131
+KENH = ["TM", "ACB", "SMP"]
+TY_LE_ACB_THU7 = 0.5   # backtest T10-T12/2026: ~1/2 CK ACB thứ 7 về trong ngày, còn lại + CN về thứ 2
+SO_NGAY_TY_LE = 56     # tỷ lệ thu từng kênh / 131 lấy 8 tuần gần nhất
+
+
+def doc_thu_tien(thu_muc: Path):
+    """Tiền thu bán hàng (đối ứng 131) theo ngày, POS, kênh: sổ tiền gửi (NTTK/ACB, NTTK/SMP) + sổ quỹ tiền mặt."""
+    parts = []
+    ok = lambda p: not p.name.startswith("~$")
+    for f in filter(ok, thu_muc.glob("So_tien_gui_ngan_hang*.xlsx")):
+        b = pd.read_excel(f, header=3)
+        b = b[b["Ngày hạch toán"].map(lambda v: hasattr(v, "year"))      # bỏ dòng tiêu đề TK ngân hàng / tổng
+              & b["TK đối ứng"].astype(str).str.startswith("131")]
+        k = b["Số chứng từ"].astype(str).str.extract(r"^NTTK/(ACB|SMP)/")[0]
+        parts.append(pd.DataFrame({"Ngày": pd.to_datetime(b["Ngày hạch toán"]), "DG": b["Diễn giải"],
+                                   "kenh": k, "Tien": pd.to_numeric(b["Thu"], errors="coerce")})[k.notna()])
+    for f in filter(ok, thu_muc.glob("So_ke_toan_chi_tiet_quy_tien_mat*.xlsx")):
+        m = pd.read_excel(f, header=3)
+        m = m[m["Ngày hạch toán"].map(lambda v: hasattr(v, "year"))
+              & m["TK đối ứng"].astype(str).str.startswith("131")]
+        parts.append(pd.DataFrame({"Ngày": pd.to_datetime(m["Ngày hạch toán"]), "DG": m["Diễn giải"], "kenh": "TM",
+                                   "Tien": pd.to_numeric(m["Số phát sinh"], errors="coerce")}))  # cột Nợ
+    if not parts:
+        return None
+    t = pd.concat(parts, ignore_index=True)
+    t["POS"] = t["DG"].astype(str).str.extract(r"(POS\d{3})")[0]
+    return t.dropna(subset=["POS", "Tien"])
+
+
+def ngay_ve(d, kenh):
+    """Doanh thu ngày d về tiền ngày nào: [(ngày, tỷ lệ)].
+    shortcut: chỉ tính T7/CN, chưa tính ngày lễ ngân hàng nghỉ (1/1, Tết) - thêm khi dự toán tháng có lễ."""
+    if kenh != "ACB" or d.dayofweek < 5:
+        return [(d, 1.0)]
+    if d.dayofweek == 5:
+        return [(d, TY_LE_ACB_THU7), (d + pd.Timedelta(days=2), 1 - TY_LE_ACB_THU7)]
+    return [(d + pd.Timedelta(days=1), 1.0)]
+
+
+def du_toan_thu(thu, full, fc, ngay_cuoi, nam, thang, so_ngay):
+    """Tiền thu theo ngày trong tháng: thực tế đến ngày cuối sổ, sau đó = 131 (thực tế/dự toán) × tỷ lệ kênh × ngày về."""
+    L = min(thu["Ngày"].max(), ngay_cuoi)
+    m0, m1 = pd.Timestamp(nam, thang, 1), pd.Timestamp(nam, thang, so_ngay)
+    w0 = L - pd.Timedelta(days=SO_NGAY_TY_LE - 1)
+    ban = full.groupby(["Ngày", "POS"])["PT131"].sum()
+    tw = thu[thu["Ngày"].between(w0, L)].groupby(["POS", "kenh"])["Tien"].sum().unstack(fill_value=0)
+    bw = ban[(ban.index.get_level_values(0) >= w0) & (ban.index.get_level_values(0) <= L)].groupby(level=1).sum()
+    ty_le = tw.reindex(columns=KENH, fill_value=0).div(bw, axis=0).reindex(bw.index).fillna(0)
+
+    # doanh thu 131 từng ngày/POS: thực tế đến ngay_cuoi, sau đó dự toán cơ sở
+    dt = fc[fc["Loại"] == "Dự toán"].set_index(["Ngày", "POS"])["PT131"]
+    nguon = pd.concat([ban, dt])
+    rows = []
+    for (d, p), v in nguon.items():
+        if d < L - pd.Timedelta(days=2) or p not in ty_le.index:
+            continue
+        for k in KENH:
+            for D, f in ngay_ve(d, k):
+                if D > L:
+                    rows.append({"Ngày": D, "POS": p, "kenh": k, "Tien": v * ty_le.loc[p, k] * f,
+                                 "tu": "dt" if d > ngay_cuoi else "tt"})
+    du = pd.DataFrame(rows, columns=["Ngày", "POS", "kenh", "Tien", "tu"])
+    tt = thu[thu["Ngày"].between(m0, L)]
+
+    # kiểm tra mô hình: các tháng đủ sổ thu + đủ doanh thu
+    kt = []
+    for per in pd.period_range(thu["Ngày"].min(), L, freq="M"):
+        a, b = per.start_time, per.end_time.normalize()
+        if b > L or a < full["Ngày"].min() + pd.Timedelta(days=2):
+            continue
+        mh = 0.0
+        for (d, p), v in ban.items():
+            if a - pd.Timedelta(days=2) <= d <= b and p in ty_le.index:
+                mh += sum(v * ty_le.loc[p, k] * f for k in KENH for D, f in ngay_ve(d, k) if a <= D <= b)
+        thuc = thu[thu["Ngày"].between(a, b)]["Tien"].sum()
+        kt.append({"Tháng": f"{per.month:02d}/{per.year}", "Mô hình": mh, "Thực tế": thuc, "Lệch": mh / thuc - 1})
+    return dict(L=L, ty_le=ty_le, tt=tt, du=du, m1=m1, kt=pd.DataFrame(kt))
+
+
 # ---------------------------------------------------------------- xuất Excel
 BLUE = PatternFill("solid", fgColor="1F4E78")
 LIGHT = PatternFill("solid", fgColor="DDEBF7")
@@ -664,6 +744,74 @@ def xuat(df, fc, ngay_cuoi, nam, thang, so_ngay, poss, rates, ts, info):
         ws.cell(r, 1, "Chưa có tháng lịch sử đủ số để backtest.")
     ws.column_dimensions["B"].width = max(ws.column_dimensions["B"].width, 12)
 
+    # ================= 5b. Tiền thu 131
+    T = info.get("thu")
+    if T is not None:
+        L, du, tt, m1 = T["L"], T["du"], T["tt"], T["m1"]
+        trong = du[du["Ngày"] <= m1]
+        ws = wb.create_sheet("Thu tien 131", 1)
+        title(ws, "DỰ TOÁN TIỀN THU (Có 131) THEO NGÀY",
+              f"Thực tế từ sổ tiền gửi (NTTK ACB/SMP) + sổ quỹ tiền mặt đến {L:%d/%m/%Y}; sau đó = 131 × tỷ lệ kênh "
+              f"8 tuần gần nhất từng POS; CK ACB thứ 7 về {TY_LE_ACB_THU7:.0%} trong ngày, còn lại + CN về thứ 2")
+        header(ws, 4, ["Ngày", "Thứ", "Loại", "131 phát sinh", "Tiền mặt", "CK ACB", "SMP (thẻ)", "Tổng thu",
+                       "131 lũy kế", "Thu lũy kế", "Chưa thu lũy kế"], [12, 8, 9, 16, 15, 15, 15, 16, 17, 17, 17])
+        ban_ngay = fc.groupby("Ngày")["PT131"].sum()
+        a = tt.groupby(["Ngày", "kenh"])["Tien"].sum().unstack().reindex(columns=KENH, fill_value=0).fillna(0)
+        b = trong.groupby(["Ngày", "kenh"])["Tien"].sum().unstack().reindex(columns=KENH, fill_value=0).fillna(0)
+        lk_b = lk_t = 0
+        r = 5
+        for d in ban_ngay.index:
+            src, fill = (a, None) if d <= L else (b, FCST)
+            v = [float(src.loc[d, k]) if d in src.index else 0.0 for k in KENH]
+            lk_b += ban_ngay[d]; lk_t += sum(v)
+            put(ws, r, [d.to_pydatetime(), THU[d.dayofweek], "Thực tế" if d <= L else "Dự toán", ban_ngay[d]] + v +
+                [sum(v), lk_b, lk_t, lk_b - lk_t], fill=fill)
+            ws.cell(r, 1).number_format = "dd/mm/yyyy"
+            if d.dayofweek >= 5:
+                ws.cell(r, 2).font = Font(bold=True, color="C00000")
+            r += 1
+        sum_k = [float(a[k].sum() + b[k].sum()) for k in KENH]
+        put(ws, r, ["TỔNG THÁNG", None, None, float(ban_ngay.sum())] + sum_k + [sum(sum_k), None, None, None],
+            fill=TOT, bold=True)
+        ws.freeze_panes = "D5"
+        sau = du[du["Ngày"] > m1]["Tien"].sum()
+        r += 1
+        ws.cell(r, 1, f"Về sau ngày {m1:%d/%m} (CK ACB cuối tuần cuối tháng): {sau:,.0f}đ. ".replace(",", ".") +
+                      "Phần còn lại của 131 = thu qua kênh khác (Grab/Shopee, voucher, thẻ thành viên, công nợ) "
+                      "hoặc chưa ghi sổ.").font = Font(italic=True, color="595959")
+
+        r += 3
+        ws.cell(r - 1, 1, "Tỷ lệ thu / 131 phát sinh, 8 tuần gần nhất").font = B
+        header(ws, r, ["POS", "Tiền mặt", "CK ACB", "SMP", "Tổng 3 kênh"])
+        for p, x in T["ty_le"].iterrows():
+            r += 1
+            put(ws, r, [p] + [float(x[k]) for k in KENH] + [float(x.sum())], fmt=[None, PCT, PCT, PCT, PCT])
+        if len(T["kt"]):
+            r += 3
+            ws.cell(r - 1, 1, "Kiểm tra mô hình: tiền thu cả tháng tính từ 131 thực tế so sổ thực tế").font = B
+            header(ws, r, ["Tháng", "Mô hình", "Thực tế", "Lệch"])
+            for _, x in T["kt"].iterrows():
+                r += 1
+                put(ws, r, list(x.values), fmt=[None, NUM, NUM, PCT])
+
+        # tóm tắt ở Tổng quan
+        wq = wb["Tong quan"]
+        rq = wq.max_row + 2
+        put(wq, rq, [f"TIỀN THU 131 (sổ đến {L:%d/%m})", f"Thực tế đến {L:%d/%m}", "Dự toán còn lại",
+                     "CẢ THÁNG - CƠ SỞ", "CẢ THÁNG - KỲ VỌNG", "% / 131 kỳ vọng"], fill=LIGHT, bold=True)
+        pt_kv = S("PT131", is_tt) + S("PT131", is_dt) * m_kv
+        for name, k in [("Tiền mặt (1111)", "TM"), ("CK ACB (1121)", "ACB"), ("SMP - thẻ (1121)", "SMP"), ("TỔNG THU", None)]:
+            sel = (lambda z: z) if k is None else (lambda z, k=k: z[z["kenh"] == k])
+            x_tt = sel(tt)["Tien"].sum()
+            x_dt = sel(trong)["Tien"].sum()
+            x_kv = x_tt + sel(trong[trong["tu"] == "tt"])["Tien"].sum() + sel(trong[trong["tu"] == "dt"])["Tien"].sum() * m_kv
+            rq += 1
+            put(wq, rq, [name, x_tt, x_dt, x_tt + x_dt, x_kv, x_kv / pt_kv if pt_kv else None],
+                fmt=[None, NUM, NUM, NUM, NUM, PCT], fill=TOT if k is None else None, bold=k is None)
+        rq += 1
+        put(wq, rq, [f"Về sau {m1:%d/%m} (CK cuối tuần cuối tháng)", None, sau])
+        info["thu_tong"] = (tt["Tien"].sum(), trong["Tien"].sum(), sau)
+
     # ================= 6. Đối chiếu
     ws = wb.create_sheet("Doi chieu")
     title(ws, "KIỂM TRA SỐ LIỆU", "Thực tế so với dòng 'Tổng cộng' cuối sổ MISA; dự toán kiểm tra 5111 - 521 - TL/GG + VAT = 131")
@@ -700,6 +848,9 @@ def main():
         tao_mau_tham_so(PARAM_FILE, nam, thang, ngay_cuoi, so_ngay, poss,
                         df.groupby("POS")["TenPOS"].first().to_dict(), rates)
         print(f"Đã tạo file tham số mẫu: {PARAM_FILE.name} -> nhập tăng trưởng/xác suất rồi chạy lại")
+    thu = doc_thu_tien(INPUT.parent)
+    if thu is not None and len(thu):
+        info["thu"] = du_toan_thu(thu, info["full"], fc, ngay_cuoi, nam, thang, so_ngay)
     xuat(df, fc, ngay_cuoi, nam, thang, so_ngay, poss, rates, ts, info)
     bt = info["backtest"]
     if len(bt):
@@ -713,6 +864,12 @@ def main():
                     ("3331 VAT", "VAT"), ("131 Phải thu", "PT131")]:
         tt, dt = fc.loc[fc['Loại'] == 'Thực tế', c].sum(), fc.loc[fc['Loại'] == 'Dự toán', c].sum()
         print(f"  {name:20}{f(tt):>16}{f(tt + dt):>16}{f(tt + dt * m_kv):>16}")
+    if "thu_tong" in info:
+        a, b, c = info["thu_tong"]
+        print(f"  Tiền thu 131: thực tế {f(a)} + dự toán {f(b)} = {f(a + b)} (về sau tháng {f(c)})")
+        kt = info["thu"]["kt"]
+        if len(kt):
+            print("  Kiểm tra mô hình thu: " + ", ".join(f"{x['Tháng']} {x['Lệch']:+.1%}" for _, x in kt.iterrows()))
     print(f"Đã xuất: {OUTPUT}")
 
 
