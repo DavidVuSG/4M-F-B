@@ -29,8 +29,11 @@ def chay(goc, ky, out, ten, script, pxk, dm=None):
         shutil.copy(src, d)
     if dm: shutil.copy(dm, os.path.join(d, 'DanhMuc_BHXK.xlsx'))
     shutil.copy(script, os.path.join(d, 'bhxk.py'))
+    # PYTHONHASHSEED cố định: bhxk.py duyệt set ở vài chỗ (vd thứ tự dòng CanXuLy) - không cố định thì
+    # hai lần chạy có thể đổi chỗ dòng dù code giống nhau
+    env = dict(os.environ, PYTHONHASHSEED='0')
     p = subprocess.run([sys.executable, os.path.join(d, 'bhxk.py'), d, '--pxk', str(pxk)],
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
     return d, p
 
 
