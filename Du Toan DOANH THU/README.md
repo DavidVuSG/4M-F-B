@@ -61,6 +61,8 @@ Sheet kết quả: `Tong quan`, `Thu tien 131`, `Theo ngay` (dòng vàng = dự 
 2. Chạy dự toán tháng trước (mục 2) – nếu tháng đang chạy chưa có trong file 511, script năm lấy số dự toán tháng từ `BaoCao_DuToan_DoanhThu.xlsx`.
 3. Sửa `ThamSo_DuToan_Nam.xlsx` nếu cần (mục 4) → bấm `Chay_DuToan_Nam.bat`.
 
+Sheet kết quả: `Tong quan`, `Theo thang`, `Theo POS` (511 từng cửa hàng × tháng), `POS_TK131` (từng cửa hàng × tháng: 131 phát sinh, thu tiền mặt / CK ACB / SMP, tổng thu, 131 còn lại; cần sổ tiền gửi + sổ quỹ), `Phan tich`.
+
 Năm dự toán = năm sau năm có số liệu cuối. ⚠ Chạy vào tháng 1 (khi báo cáo tháng đã là T01) script sẽ hiểu sang năm kế tiếp – kiểm tra tiêu đề báo cáo.
 
 ## 4. Tham số (ô nền vàng; gõ `10%` hay `10` đều là 10%; để trống = mặc định)

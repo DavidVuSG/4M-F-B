@@ -100,6 +100,7 @@ You are continuing work from a previous chat. That chat is gone; this file is th
 |---|---|---|---|
 | Dự toán tháng + tiền thu | final, đã merge | `Du Toan DOANH THU/du_toan_doanh_thu.py`, PR #40, #48 | chưa tính ngày lễ ngân hàng |
 | Dự toán năm 2027 + tiền thu | final, đã merge | `Du Toan DOANH THU/du_toan_nam.py` | VAT 8% chờ xác nhận |
+| Sheet `POS_TK131` (năm) | mới | `BaoCao_DuToan_Nam.xlsx` | POS × tháng: 131 PS, thu TM/ACB/SMP, tổng thu, còn lại |
 | README hướng dẫn dữ liệu | mới | `Du Toan DOANH THU/README.md` | danh sách file cần, cột bắt buộc, cách chạy |
 | Lỗi audit (chưa sửa) | not started | – | xem section 11 |
 
