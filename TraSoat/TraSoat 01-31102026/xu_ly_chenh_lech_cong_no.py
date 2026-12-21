@@ -168,9 +168,9 @@ def main():
             else:
                 tk_no, tk_co, chu = '131', '711', 'thu dư'
             dg = f'Chênh lệch thanh toán tiền bán hàng tháng {m:02d}/{y} ({chu})'
-            dght = f'{r["Số chứng từ"]} ngày {r["Ngày hạch toán"]:%d/%m} {chu} {v:,}đ'
-            rows.append([ngay, ngay, sct, None, kh, kh, tk_no, tk_co, v, dg, dght,
-                         KHOAN_MUC, None, 'Khác'])
+            dght = f'Chênh lệch thanh toán T{m:02d}.{y} - {r["POS"]}'
+            rows.append([ngay, ngay, sct, r['POS'], kh, kh, tk_no, tk_co, v, dg, dght,
+                         KHOAN_MUC, r['POS'], 'Khác'])
             so_cua[i] = sct
 
     # ---- Tong quan theo POS
