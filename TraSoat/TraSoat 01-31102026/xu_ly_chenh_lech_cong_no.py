@@ -9,14 +9,14 @@ Moi chung tu trong thang con "So con phai thu" khac 0:
   - Thu thieu (con phai thu > 0)  ->  No 8111 / Co 131
   - Thu du    (con phai thu < 0)  ->  No 131  / Co 711
 Tao 2 chung tu NVK (1 thu du, 1 thu thieu), khong chia POS, khoan muc HOS_22.
-Moi dong giu ma doi tuong KH_LEPxx de doi tru 131 dung khach.
+Moi POS cong don thanh 1 dong / chung tu, giu ma doi tuong KH_LEPxx de doi tru 131 dung khach.
 
 NVK da ghi No 131 truoc do (vd NVK2611/06 "khach chuyen du", da ghi Co 711) ma chua doi tru:
 khong ghi them, ma doi tru voi phieu thu du cung khach (sheet "Doi tru NVK cu"),
 chi phan con lai moi dua vao NVK moi -> tranh ghi 711 hai lan.
 
-Sau khi import: vao Doi tru chung tu 131, doi tru tung dong NVK voi chung tu ghi trong
-cot "Dien giai (Hach toan)".
+Sau khi import: vao Doi tru chung tu 131, doi tru dong NVK cua tung POS voi cac chung tu
+liet ke o sheet "Chi tiet" (cot So NVK).
 
 Chay:
   python xu_ly_chenh_lech_cong_no.py [THU_MUC] [--thang 11/2026] [--so 7] [--ngay 30/11/2026]
@@ -161,17 +161,16 @@ def main():
             continue
         sct = f'NVK{yymm}/{so_ct:02d}'
         so_ct += 1
-        for i, r in g.iterrows():
-            v, kh = int(r['Số tiền']), r['KH']
-            if huong == 'Thu thiếu':
-                tk_no, tk_co, chu = '8111', '131', 'thu thiếu'
-            else:
-                tk_no, tk_co, chu = '131', '711', 'thu dư'
-            dg = f'Chênh lệch thanh toán tiền bán hàng tháng {m:02d}/{y} ({chu})'
-            dght = f'Chênh lệch thanh toán T{m:02d}.{y} - {r["POS"]}'
-            rows.append([ngay, ngay, sct, r['POS'], kh, kh, tk_no, tk_co, v, dg, dght,
-                         KHOAN_MUC, r['POS'], 'Khác'])
-            so_cua[i] = sct
+        if huong == 'Thu thiếu':
+            tk_no, tk_co, chu = '8111', '131', 'thu thiếu'
+        else:
+            tk_no, tk_co, chu = '131', '711', 'thu dư'
+        dg = f'Chênh lệch thanh toán tiền bán hàng tháng {m:02d}/{y} ({chu})'
+        for (pos, kh), gp in g.groupby(['POS', 'KH']):   # 1 dong / POS: cong don
+            rows.append([ngay, ngay, sct, pos, kh, kh, tk_no, tk_co, int(gp['Số tiền'].sum()), dg,
+                         f'Chênh lệch thanh toán T{m:02d}.{y} - {pos}', KHOAN_MUC, pos, 'Khác'])
+            for i in gp.index:
+                so_cua[i] = sct
 
     # ---- Tong quan theo POS
     tong = []
