@@ -85,28 +85,6 @@ def dmy(d):
     return d.strftime("%d/%m/%Y")
 
 
-def doc_so_misa_ads(thu_muc):
-    """(STK, ngay, so tien) cac UNC Facebook/Tiktok doi ung 331 da co tren so MISA (moi dong 1 lan)."""
-    da = []
-    for f in p.tim(thu_muc, r"^So_tien_gui_ngan_hang"):
-        rows = list(openpyxl.load_workbook(f, read_only=True, data_only=True).worksheets[0].iter_rows(values_only=True))
-        hdr = next((i for i, r in enumerate(rows[:10]) if r and p.chuan(r[0]) == "ngày hạch toán"), None)
-        if hdr is None:
-            continue
-        cot = {p.chuan(x): j for j, x in enumerate(rows[hdr]) if x}
-        stk = ""
-        for r in rows[hdr + 1:]:
-            if r and str(r[0] or "").startswith("Tài khoản ngân hàng"):
-                stk = (re.search(r"(\d{6,})", str(r[0])) or [""])[0]
-                continue
-            if not r or not isinstance(r[0], dt.datetime):
-                continue
-            dg = str(r[cot["diễn giải"]] or "")
-            if str(r[cot["tk đối ứng"]]) == "331" and re.search(r"facebook|tiktok", dg, re.I):
-                da.append((stk, r[0].date(), round(p.so(r[cot["chi"]]))))
-    return da
-
-
 def so_cu(thu_muc):
     """(STK, So GD) -> so UNC trong file IMPORT_UNC_ADS lan truoc."""
     out = {}
@@ -189,7 +167,7 @@ def main(argv):
     den = p.ngay(p.hoi("Đến ngày hiệu lực (dd/mm/yyyy)", opt.get("den", dmy(gd[-1]["HL"]))))
     gd = [g for g in gd if tu <= g["HL"] <= den]
 
-    da_co, cu = doc_so_misa_ads(thu_muc), so_cu(thu_muc)
+    da_co, cu = p.doc_so_misa_dong(thu_muc, lambda dg, du: du == "331" and re.search(r"facebook|tiktok", dg, re.I)), so_cu(thu_muc)
     _, so_max = p.doc_unc_cu(thu_muc)
     so_max = p.doc_so_misa(thu_muc, so_max)
     for f in glob.glob(os.path.join(thu_muc, "IMPORT_UNC_ADS*.xlsx")):   # so trong file ADS lan truoc
