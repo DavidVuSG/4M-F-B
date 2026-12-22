@@ -232,7 +232,7 @@ def doc_hoa_don(thu_muc):
 def doc_unc_cu(thu_muc):
     """Hoa don da co (-> so UNC cu) + so UNC lon nhat trong file UNC_PHINGANHANG dang lam."""
     da_hd, so_max = {}, {}
-    cu = tim(thu_muc, r"^UNC_PHINGANHANG") + sorted(glob.glob(os.path.join(thu_muc, "IMPORT_UNC_PHI_*.xlsx")))
+    cu = tim(thu_muc, r"^UNC_PHINGANHANG") + sorted(glob.glob(os.path.join(thu_muc, "IMPORT_UNC_*.xlsx")))
     for f in [x for x in cu if not os.path.basename(x).startswith("~$")]:
         ws = openpyxl.load_workbook(f, read_only=True, data_only=False).worksheets[0]
         for r in ws.iter_rows(min_row=3, values_only=True):
@@ -255,6 +255,24 @@ def doc_so_misa(thu_muc, so_max):
                 if m:
                     so_max[m.group(1)] = max(so_max.get(m.group(1), 0), int(m.group(2)))
     return so_max
+
+
+def doc_so_misa_dong(thu_muc, loc):
+    """(STK, ngay HT, so tien Chi) cac dong da co tren so MISA thoa loc(dien_giai, tk_doi_ung)."""
+    da = []
+    for f in tim(thu_muc, r"^So_tien_gui_ngan_hang"):
+        rows = list(openpyxl.load_workbook(f, read_only=True, data_only=True).worksheets[0].iter_rows(values_only=True))
+        hdr = next((i for i, r in enumerate(rows[:10]) if r and chuan(r[0]) == "ngày hạch toán"), None)
+        if hdr is None:
+            continue
+        cot = {chuan(x): j for j, x in enumerate(rows[hdr]) if x}
+        stk = ""
+        for r in rows[hdr + 1:]:
+            if r and str(r[0] or "").startswith("Tài khoản ngân hàng"):
+                stk = (re.search(r"(\d{6,})", str(r[0])) or [""])[0]
+            elif r and isinstance(r[0], dt.datetime) and loc(str(r[cot["diễn giải"]] or ""), str(r[cot["tk đối ứng"]])):
+                da.append((stk, r[0].date(), round(so(r[cot["chi"]]))))
+    return da
 
 
 def doc_ma_thong_ke(thu_muc):
@@ -310,8 +328,10 @@ def ghep(gd_fb, hoa_don, da_hd):
         if g["STK"] not in TAI_KHOAN:
             g["TrangThai"] = "TK chưa cấu hình"
             continue
+        # ACB co the xuat hoa don truoc ngay hieu luc, nhung khong truoc ngay GD tren the
+        tu = ngay(g["NgayFB"]) if len(g["NgayFB"]) == 10 else g["HL"]
         ung_vien = [h for h in hoa_don if h["So"] not in dung and h["Tien"] == g["Phi"]
-                    and 0 <= (h["Ngay"] - g["HL"]).days <= NGAY_TOI_DA]
+                    and tu <= h["Ngay"] and (h["Ngay"] - g["HL"]).days <= NGAY_TOI_DA]
         if not ung_vien:
             g["TrangThai"] = "Chưa có hóa đơn"
             continue
@@ -444,7 +464,14 @@ def main(argv):
     den = ngay(hoi("Đến ngày hiệu lực (dd/mm/yyyy)", opt.get("den", dmy(gd_fb[-1]["HL"]))))
     gd_fb = [g for g in gd_fb if tu <= g["HL"] <= den]
     ghep(gd_fb, hoa_don, da_hd)
-    moi = sorted([g for g in gd_fb if g["HD"]],
+    # UNC phi da nhap tren MISA (cung TK, ngay hoa don, tien truoc thue, doi ung TK No) -> khong nhap lai
+    da_co = doc_so_misa_dong(thu_muc, lambda dg, du: du == str(TK_NO) and not dg.startswith("Thuế"))
+    for g in gd_fb:
+        k = (g["STK"], g["HD"]["Ngay"], tach_thue(g["Phi"])[0]) if g["HD"] else None
+        if g["TrangThai"] == "Mới" and k in da_co:
+            da_co.remove(k)
+            g["TrangThai"] = "Đã có trên sổ MISA"
+    moi = sorted([g for g in gd_fb if g["HD"] and g["TrangThai"] != "Đã có trên sổ MISA"],
                  key=lambda g: (g["HD"]["Ngay"], g["STK"] != "317806688", g["HL"], g["SoGD"]))
 
     so_bd = {}
