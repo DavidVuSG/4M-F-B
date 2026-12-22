@@ -44,3 +44,14 @@ theo đúng cách đã hạch toán SMS T11/2026 (UNC/ACB/2611/1 → /10; chạy
 Chạy: bấm đúp `Tao_UNC_PhiSMS.bat` (thư mục cần ACB.xlsx gộp hoặc `*SAOKE*.xlsx`, bảng kê `BangKe*.xlsx` hoặc `.txt` copy từ web ACB,
 `So_tien_gui_ngan_hang*.xlsx`, `MaThongKe.xlsx`). Sao kê để ở thư mục khác thì thêm `--saoke <thư mục>`:
 `python tao_unc_phi_fb.py --loai sms --saoke ..\TraSoat\SaoKe\ACB --tu 01/12/2026 --den 14/12/2026`
+
+## UNC thanh toán tiền quảng cáo Facebook / TikTok (`tao_unc_ads.py`)
+Script riêng, dùng chung hàm đọc sao kê với `tao_unc_phi_fb.py` (để 2 file cùng thư mục).
+Mỗi dòng `GD TAI FACEBK` / `9PAY*TIKTOK ADS` → 1 UNC số tiền = **ST** (tiền quảng cáo), ngày = ngày hiệu lực,
+nội dung ghi ngày giao dịch trên thẻ. Phần phí ngân hàng làm riêng bằng `Tao_UNC_PhiFB.bat`.
+
+- Cách hạch toán (mã đối tượng, TK Nợ 331, khoản mục, đơn vị, mã thống kê, nội dung): sheet **ADS** của `MaThongKe.xlsx`.
+- Dòng đã có trên `So_tien_gui_ngan_hang*.xlsx` (cùng TK, ngày, số tiền, đối ứng 331) → bỏ qua.
+- Số UNC nối tiếp số lớn nhất trên sổ MISA và các file `IMPORT_UNC_*.xlsx`.
+
+Bấm đúp `Tao_UNC_ADS.bat` → ra `IMPORT_UNC_ADS_<từ>-<đến>.xlsx`.
