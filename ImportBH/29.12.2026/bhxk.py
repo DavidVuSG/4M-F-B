@@ -24,7 +24,7 @@ try:
 except ImportError:
     print('Thiếu thư viện openpyxl. Chạy: pip install openpyxl'); sys.exit(1)
 
-PHIEN_BAN = '1.9 (17/12/2026)'
+PHIEN_BAN = '1.10 (30/12/2026)'
 FILE_SO = 'SoPXK_da_dung.json'
 FILE_DM = 'DanhMuc_BHXK.xlsx'
 FILE_KQ = 'KetQua_BHXK.xlsx'
@@ -174,7 +174,7 @@ class DanhMuc:
         self.hinh_thuc = s(g('Hình thức bán hàng', 'Bán hàng hóa trong nước'))
         self.pttt = s(g('Phương thức thanh toán', 'Chưa thu tiền'))
         # 1.9: bill bán ăn sáng nhận theo cột Kênh bán của KAS
-        self.kenh_an_sang = [' '.join(k(x).split()) for x in s(g('Kênh bán ăn sáng', 'KHU ĂN SÁNG')).split(';') if x.strip()]
+        self.kenh_an_sang = [' '.join(k(x).split()) for x in s(g('Kênh bán ăn sáng', 'KHU ĂN SÁNG;ĂN SÁNG')).split(';') if x.strip()]
         self.loai_xk = s(g('Loại xuất kho', 'Xuất kho bán hàng'))
         self.lech_toi_da = so(g('Lệch HĐ tối đa tự chỉnh (đ)', 100))
         self.dai_ten = int(so(g('Độ dài tối đa tên khách hàng', 128)))
@@ -438,7 +438,7 @@ class Ky:
         self.can_dien_giai = ds
 
     def bill_an_sang(self):
-        """Bill (sau gộp HĐ) có dòng Kênh bán = kênh ăn sáng (CaiDat 'Kênh bán ăn sáng', mặc định KHU ĂN SÁNG)."""
+        """Bill (sau gộp HĐ) có dòng Kênh bán = kênh ăn sáng (CaiDat 'Kênh bán ăn sáng', mặc định KHU ĂN SÁNG; ĂN SÁNG)."""
         ds = set(self.dm.kenh_an_sang)
         return {ln['bill'] for ln in self.lines if ' '.join(k(ln.get('kenh')).split()) in ds}
 
