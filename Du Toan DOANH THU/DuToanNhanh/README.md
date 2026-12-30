@@ -1,6 +1,6 @@
 # Dự toán nhanh theo ngày – TK 131, TK 511
 
-1. Bỏ sổ chi tiết bán hàng MISA (`So_chi_tiet_ban_hang*.xlsx`) vào thư mục này. Sổ ở thư mục cha cũng được đọc.
+1. Bỏ sổ chi tiết bán hàng MISA (`So_chi_tiet_ban_hang*.xlsx`) vào thư mục này (chỉ đọc sổ trong thư mục này).
    Muốn lấy số cùng kỳ năm ngoái từ sổ thì bỏ thêm sổ có các ngày đó.
 2. Mở `ThamSo.xlsx` (ô vàng), sửa rồi lưu và đóng:
    - Sheet `ThamSo`: mỗi dòng 1 ngày cần dự toán; ngày tham chiếu (trống = cùng ngày năm trước); % tăng/giảm từng POS (−10% = giảm 10%).

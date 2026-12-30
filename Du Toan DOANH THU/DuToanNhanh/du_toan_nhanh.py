@@ -10,13 +10,38 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
-from du_toan_doanh_thu import doc_so, _pct  # noqa: E402  (dùng chung cách đọc sổ MISA)
+
+
+def doc_so(path):
+    """Đọc Sổ chi tiết bán hàng MISA (dòng tiêu đề nằm trong 15 dòng đầu)."""
+    raw = pd.read_excel(path, header=None, nrows=15)
+    hdr = next((i for i, r in raw.iterrows() if "Ngày hạch toán" in r.values), None)
+    if hdr is None:
+        sys.exit(f"{path.name}: không thấy cột 'Ngày hạch toán' - đây có phải Sổ chi tiết bán hàng?")
+    df = pd.read_excel(path, header=hdr)
+    df.columns = [str(c).strip() for c in df.columns]
+    df["Ngày"] = pd.to_datetime(df["Ngày hạch toán"], errors="coerce")
+    df = df[df["Ngày"].notna()].copy()   # bỏ dòng "Tổng cộng"
+    so = lambda c: pd.to_numeric(df[c], errors="coerce").fillna(0)
+    df["Doanh số bán"], df["Thuế GTGT"], df["PT131"] = so("Doanh số bán"), so("Thuế GTGT"), so("Tổng thanh toán")
+    df["TR"] = df["Doanh số bán"] - so("Chiết khấu") - so("Giá trị trả lại") - so("Giá trị giảm giá")
+    df["POS"] = df["Mã đơn vị kinh doanh"].fillna("KHÁC").astype(str)
+    df["TenPOS"] = df["Tên đơn vị kinh doanh"].fillna(df["POS"]).astype(str)
+    return df
+
+
+def _pct(v):
+    """10, '10%', 0.1 -> 0.10 ; trống -> None"""
+    if v is None or str(v).strip() == "":
+        return None
+    if isinstance(v, str):
+        return float(v.replace("%", "").replace(",", ".")) / 100
+    return v / 100 if abs(v) > 1.5 else float(v)
 
 
 def doc_cac_so():
     parts = []
-    for f in [*HERE.glob("So_chi_tiet_ban_hang*.xlsx"), *HERE.parent.glob("So_chi_tiet_ban_hang*.xlsx")]:
+    for f in HERE.glob("So_chi_tiet_ban_hang*.xlsx"):
         if f.name.startswith("~$"):
             continue
         d = doc_so(f)
@@ -24,7 +49,7 @@ def doc_cac_so():
         d["_max"], d["_file"] = d["Ngày"].max(), str(f)
         parts.append(d)
     if not parts:
-        sys.exit("Không thấy sổ So_chi_tiet_ban_hang*.xlsx")
+        sys.exit(f"Không thấy sổ So_chi_tiet_ban_hang*.xlsx trong {HERE}")
     # 1 ngày có ở nhiều file -> chỉ lấy file xuất mới nhất
     a = pd.concat(parts, ignore_index=True).sort_values(["_max", "_file"], kind="stable")
     return a[a["_file"] == a.groupby("Ngày")["_file"].transform("last")]
