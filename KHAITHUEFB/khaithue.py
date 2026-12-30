@@ -1,5 +1,6 @@
 # Lập bảng kê thuế nhà thầu từ hoá đơn Meta (markdown).
 # Chạy: python khaithue.py [file.md]   (mặc định HoaDonFB.md cạnh script)
+# Tên tài khoản quảng cáo: nhập trong MaThongKe.xlsx
 import re,sys,datetime as D
 from pathlib import Path
 import openpyxl
@@ -8,7 +9,33 @@ from openpyxl.formatting.rule import FormulaRule
 sys.stdout.reconfigure(encoding='utf-8')
 md=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).with_name('HoaDonFB.md')
 t=md.read_text(encoding='utf-8-sig')
-TK={'239849343964730':'HR','548528768327133':'Reski','1947265746040941':'Chinghong'}
+MA=Path(__file__).with_name('MaThongKe.xlsx')  # USER nhập tên tài khoản quảng cáo ở đây
+def doc_ma(ids):
+    """Trả về {ID tài khoản: tên}. ID chưa có tên: ghi sẵn vào MaThongKe.xlsx rồi dừng."""
+    if MA.exists():
+        wb=openpyxl.load_workbook(MA); ws=wb['MaThongKe']
+    else:
+        wb=openpyxl.Workbook(); ws=wb.active; ws.title='MaThongKe'
+        ws.append(['ID tài khoản quảng cáo','Tên tài khoản (bạn nhập)'])
+        for c in ws[1]: c.font=Font(bold=True,color='FFFFFF'); c.fill=PatternFill('solid',fgColor='0F766E')
+        ws.column_dimensions['A'].width=28; ws.column_dimensions['B'].width=30
+        ws.column_dimensions['A'].number_format='@'
+    tk,seen={},set()
+    for a,b in ws.iter_rows(min_row=2,max_col=2,values_only=True):
+        if a is None: continue
+        if not isinstance(a,str) and a>=10**15: sys.exit(f'MaThongKe: ID {a} bị Excel lưu dạng số nên có thể sai chữ số cuối. Định dạng cột A là Text rồi nhập lại.')
+        a=str(a).strip(); name=str(b or '').strip()
+        if name and tk.get(a,name)!=name: sys.exit(f'MaThongKe: ID {a} có hai tên khác nhau.')
+        seen.add(a)
+        if name: tk[a]=name
+    new=[i for i in ids if i not in seen]
+    for i in new:
+        ws.append([i,None]); c=ws.cell(ws.max_row,1); c.number_format='@'
+        ws.cell(ws.max_row,2).fill=PatternFill('solid',fgColor='FFF4D6')
+    if new: wb.save(MA)
+    missing=[i for i in ids if i not in tk]
+    if missing: sys.exit(f'Chưa có tên cho tài khoản: {", ".join(missing)}\nMở {MA}, sheet MaThongKe, nhập tên ở cột B, lưu, đóng file rồi chạy lại.')
+    return tk
 num=lambda s:int(re.sub(r'\D','',s))
 rows=[];prev=0;acc=None
 for m in re.finditer(r'(?:Hóa đơn|Invoice) # (FBADS-[\d-]+)',t):
@@ -24,7 +51,9 @@ for m in re.finditer(r'(?:Hóa đơn|Invoice) # (FBADS-[\d-]+)',t):
     else:
         net,vat=num(re.search(r'₫([\d,]{5,})',s)[1]),0
         lines=sum(num(x) for x in re.findall(r'Impressions ₫([\d,]+)',s)); assert lines==net,f'{m[1]}: cộng chiến dịch {lines} khác tổng {net}'
-    rows.append([when,acc,TK.get(acc,acc),tx[0],net,vat,'Visa .... '+re.search(r'Visa ···· (\d{4})',s)[1],'Đã thanh toán',m[1]])
+    rows.append([when,acc,acc,tx[0],net,vat,'Visa .... '+re.search(r'Visa ···· (\d{4})',s)[1],'Đã thanh toán',m[1]])
+TK=doc_ma(sorted({r[1] for r in rows}))
+for r in rows: r[2]=TK[r[1]]
 rows.sort(key=lambda r:r[0])
 assert rows and len(rows)==len({r[3] for r in rows})==len(re.findall(r'\b\d{17}-\d{17}\b',t)),'Số ID giao dịch không khớp số hoá đơn (thiếu dòng Hóa đơn #, hoặc trùng)'
 months={(r[0].month,r[0].year) for r in rows}
