@@ -113,6 +113,8 @@ def main():
         nguon[ngay] = src
 
     t131 = pd.DataFrame(f131).T[poss]
+    vat = pd.DataFrame([vat] * len(t131), index=t131.index)
+    vat.loc[vat.index >= "2027-01-01"] = 0.10   # hết giảm 2% từ 01/01/2027
     tr = t131 / (1 + vat)
     t511 = (tr / (1 - ck)).round()
     t521 = (t511 - tr).round()

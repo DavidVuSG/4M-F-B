@@ -73,7 +73,7 @@ Năm dự toán = năm sau năm có số liệu cuối. ⚠ Chạy vào tháng 1
 - `TheoPOS`: tăng trưởng riêng từng POS, % chiết khấu dự kiến.
 
 **`ThamSo_DuToan_Nam.xlsx` (năm)**
-- `Chung`: VAT (đang 8% – sửa 10% nếu năm sau không còn giảm thuế), số tháng lấy mức nền (6), % 521 chung, kế hoạch TR năm, kịch bản.
+- `Chung`: VAT (10% từ 01/01/2027), số tháng lấy mức nền (6), % 521 chung, kế hoạch TR năm, kịch bản.
 - `TheoThang`: tăng trưởng thêm từng tháng (vd tăng giá bán).
 - `TheoPOS`: tăng trưởng, % 521, tháng đóng cửa.
 - `CuaHangMoi`: tên, tháng khai trương, doanh thu ổn định/tháng (tháng khai trương tính 50%).

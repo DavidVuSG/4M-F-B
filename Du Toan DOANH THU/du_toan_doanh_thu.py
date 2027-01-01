@@ -326,6 +326,8 @@ def du_toan(dfall: pd.DataFrame, ts=None):
     rate_ck = (s["CK"] / s["DS"]).replace([float("inf")], 0).fillna(0)
     rate_tg = (s["TLGG"] / s["DS"]).replace([float("inf")], 0).fillna(0)
     rate_vat = (s["VAT"] / s["TR"]).replace([float("inf")], 0).fillna(0)
+    if nam >= 2027:   # hết giảm 2% từ 01/01/2027, không lấy tỷ lệ lịch sử 8%
+        rate_vat[:] = 0.10
 
     # mức nền theo (POS, thứ) từ N ngày cùng thứ gần nhất
     piv_ds = full.pivot(index="Ngày", columns="POS", values="DS")

@@ -24,7 +24,7 @@ try:
 except ImportError:
     print('Thiếu thư viện openpyxl. Chạy: pip install openpyxl'); sys.exit(1)
 
-PHIEN_BAN = '1.10 (30/12/2026)'
+PHIEN_BAN = '1.11 (01/01/2027)'
 FILE_SO = 'SoPXK_da_dung.json'
 FILE_DM = 'DanhMuc_BHXK.xlsx'
 FILE_KQ = 'KetQua_BHXK.xlsx'
@@ -126,6 +126,10 @@ def tim_danh_muc(thu_muc):
     raise Loi(f'Không thấy {FILE_DM} ở thư mục kỳ hoặc các thư mục cha.')
 
 # ============================== danh mục ==============================
+def vat_theo_ngay(r, ngay):
+    # Hết giảm 2% từ 01/01/2027: danh mục còn ghi 8% thì tính 10%.
+    return 0.1 if r == 0.08 and ngay and ngay >= datetime.date(2027, 1, 1) else r
+
 class DanhMuc:
     def __init__(self, path):
         self.path = path
@@ -663,7 +667,7 @@ class Ky:
         # VAT
         for ln in self.lines:
             it = dm.hh.get(ln['ma']) or {}
-            r_dm = it.get('vat') if it.get('vat') is not None else dm.vat_md
+            r_dm = vat_theo_ngay(it.get('vat') if it.get('vat') is not None else dm.vat_md, ln['ngay'])
             r = r_dm
             base = ln['tien'] - ln['giam']
             if ln['dg'] > 0 and base > 0:

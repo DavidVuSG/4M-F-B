@@ -128,7 +128,7 @@ def tao_mau(path, nam, poss, ten, rate):
     ws["A2"] = "Chỉ nhập ô nền vàng. % nhập 10% hoặc 10 đều hiểu là 10%. Để trống = mặc định."
     ws["A2"].font = note
     hd(ws, 4, ["Tham số", "Giá trị", "Giải thích"])
-    rows = [("Thuế suất VAT (%)", 0.08, "8% đang áp dụng; nếu năm sau chính sách giảm thuế không gia hạn thì sửa 10%"),
+    rows = [("Thuế suất VAT (%)", 0.10, "Thuế suất 10% áp dụng từ 01/01/2027"),
             ("Số tháng lấy mức nền", 6, "Mức nền = TB N tháng gần nhất đã bỏ mùa vụ. Backtest: 6 tháng ổn định nhất"),
             ("% Giảm trừ 521 chung (%)", None, "Để trống = % 521/511 12 tháng gần nhất của từng POS; CH mở < 6 tháng dùng % chuỗi (xem sheet TheoPOS)"),
             ("Kế hoạch TR năm (VND)", None, "Chỉ tiêu DT thuần cả năm (nếu có) để so sánh")]
@@ -197,7 +197,7 @@ def tao_mau(path, nam, poss, ten, rate):
 
 
 def doc_ts(path, poss):
-    ts = {"vat": 0.08, "k": 6, "ck_chung": None, "ke_hoach": None, "kb": list(KB_MAC_DINH),
+    ts = {"vat": 0.10, "k": 6, "ck_chung": None, "ke_hoach": None, "kb": list(KB_MAC_DINH),
           "g_thang": {}, "g_pos": {}, "ck_pos": {}, "dong": {}, "moi": []}
     if not path.exists():
         return ts
